@@ -1,0 +1,435 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "katex/dist/katex.min.css";
+@import "highlight.js/styles/github-dark.css";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    height: 100dvh;
+    min-height: -webkit-fill-available;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Animated Diagonal Blue Atmosphere (blending lighter sky/azure shades with deep royal blue & black) */
+@keyframes nova-diagonal-flow {
+  0%, 100% {
+    background-position: 0% 0%, 15% 10%, 85% 20%, 0% 0%;
+  }
+  50% {
+    background-position: 85% 65%, 75% 45%, 25% 65%, 100% 100%;
+  }
+}
+
+@keyframes nova-diagonal-ribbon {
+  0%, 100% {
+    transform: translate3d(-4%, -3%, 0) rotate(-14deg) scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translate3d(5%, 4%, 0) rotate(-10deg) scale(1.08);
+    opacity: 1;
+  }
+}
+
+.nova-atmosphere-dark {
+  background-color: #05070c;
+  background-image:
+    linear-gradient(
+      135deg,
+      rgba(125, 195, 255, 0.34) 0%,
+      rgba(96, 165, 250, 0.44) 16%,
+      rgba(37, 99, 235, 0.42) 34%,
+      rgba(15, 38, 92, 0.24) 56%,
+      rgba(5, 7, 12, 0.96) 78%,
+      #05070c 100%
+    ),
+    radial-gradient(85% 58% at 14% 8%, rgba(147, 197, 253, 0.38) 0%, rgba(59, 130, 246, 0.16) 46%, rgba(5, 7, 12, 0) 82%),
+    radial-gradient(75% 54% at 86% 24%, rgba(96, 165, 250, 0.32) 0%, rgba(29, 78, 216, 0.14) 50%, rgba(5, 7, 12, 0) 84%),
+    linear-gradient(135deg, #0b1f4d 0%, #07122b 38%, #050811 70%, #05070c 100%);
+  background-size: 200% 200%, 160% 160%, 160% 160%, 180% 180%;
+  animation: nova-diagonal-flow 20s ease-in-out infinite;
+}
+
+.nova-atmosphere-midnight {
+  background-color: #030407;
+  background-image:
+    linear-gradient(
+      135deg,
+      rgba(96, 165, 250, 0.22) 0%,
+      rgba(37, 99, 235, 0.24) 24%,
+      rgba(12, 29, 76, 0.16) 52%,
+      rgba(3, 4, 7, 0.96) 80%,
+      #030407 100%
+    ),
+    linear-gradient(135deg, #060d20 0%, #030407 62%, #030407 100%);
+  background-size: 190% 190%, 160% 160%;
+  animation: nova-diagonal-flow 24s ease-in-out infinite;
+}
+
+.nova-atmosphere-light {
+  background-color: #f4f7fc;
+  background-image:
+    linear-gradient(
+      135deg,
+      rgba(147, 197, 253, 0.42) 0%,
+      rgba(96, 165, 250, 0.26) 28%,
+      rgba(219, 234, 254, 0.48) 56%,
+      #f8fafc 100%
+    ),
+    radial-gradient(78% 48% at 15% 10%, rgba(59, 130, 246, 0.22) 0%, rgba(244, 247, 252, 0) 78%),
+    radial-gradient(70% 42% at 85% 22%, rgba(125, 211, 252, 0.24) 0%, rgba(244, 247, 252, 0) 78%),
+    linear-gradient(135deg, #dbeafe 0%, #eff6ff 52%, #f8fafc 100%);
+  background-size: 200% 200%, 160% 160%, 160% 160%, 180% 180%;
+  animation: nova-diagonal-flow 20s ease-in-out infinite;
+}
+
+/* Diagonal luminous lighter-blue ambient drift */
+@keyframes nova-drift {
+  0%, 100% {
+    transform: translate3d(-4%, -2%, 0) scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(5%, 4%, 0) scale(1.08);
+    opacity: 1;
+  }
+}
+
+.nova-ambient-glow {
+  animation: nova-drift 15s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.nova-diagonal-sheen {
+  animation: nova-diagonal-ribbon 18s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Subtle grain overlay echoing the atmospheric texture in the reference */
+.nova-grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 0.6px, transparent 0.6px);
+  background-size: 3px 3px;
+  opacity: 0.16;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nova-atmosphere-dark,
+  .nova-atmosphere-midnight,
+  .nova-atmosphere-light,
+  .nova-ambient-glow,
+  .nova-diagonal-sheen {
+    animation: none !important;
+  }
+}
+
+/* Scrollbar refinement */
+.nova-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.nova-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nova-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.2);
+  border-radius: 9999px;
+}
+
+.nova-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.35);
+}
+
+/* Markdown prose polish */
+.nova-prose {
+  font-size: 0.96875rem;
+  line-height: 1.68;
+  word-break: break-word;
+}
+
+.nova-prose h1,
+.nova-prose h2,
+.nova-prose h3,
+.nova-prose h4 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.35em;
+  margin-bottom: 0.55em;
+}
+
+.nova-prose h1 { font-size: 1.4rem; }
+.nova-prose h2 { font-size: 1.2rem; }
+.nova-prose h3 { font-size: 1.05rem; }
+
+.nova-prose p {
+  margin-top: 0.65em;
+  margin-bottom: 0.65em;
+}
+
+.nova-prose p:first-child {
+  margin-top: 0;
+}
+
+.nova-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.nova-prose ul,
+.nova-prose ol {
+  margin: 0.7em 0;
+  padding-left: 1.45em;
+}
+
+.nova-prose ul { list-style-type: disc; }
+.nova-prose ol { list-style-type: decimal; }
+
+.nova-prose li {
+  margin: 0.3em 0;
+}
+
+.nova-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.nova-prose th,
+.nova-prose td {
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  padding: 0.55rem 0.75rem;
+  text-align: left;
+}
+
+.nova-prose th {
+  background: rgba(148, 163, 184, 0.08);
+  font-weight: 600;
+}
+
+.nova-prose blockquote {
+  margin: 0.85em 0;
+  padding: 0.5rem 1rem;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 0.75rem;
+  background: rgba(148, 163, 184, 0.05);
+}
+
+.nova-prose a {
+  color: #60a5fa;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.nova-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.5rem 0;
+}
+
+/* ══ Particles ═════════════════════════════════════════════
+   lab/Particles.tsx. The dots are drawn on a canvas in the
+   element's own `color`, so the ink is set here and the theme
+   carries it. */
+.ptc {
+  /* Local tokens mapped to this project's ink & royal-sky blue accent
+     so nothing leaks out to :root */
+  --ink: #0f172a;
+  --fill-on: #3b82f6;
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.dark .ptc {
+  --ink: #f8fafc;
+  --fill-on: #60a5fa;
+}
+
+.ptc.ptc-speaking {
+  --fill-on: #93c5fd;
+}
+
+.ptc.ptc-interrupted {
+  --fill-on: #bae6fd;
+}
+
+.ptc-canvas {
+  display: block;
+  width: min(90vw, 480px, calc(40dvh * 1.2)) !important;
+  height: auto !important;
+  aspect-ratio: 480 / 400;
+  color: var(--fill-on, var(--ink));
+  cursor: pointer;
+  touch-action: none;
+}
+
+/* ══ Liquid glass ══════════════════════════════════════════
+   lab/LiquidGlass.tsx. The photograph, the margin round it and
+   the glass are one WebGL canvas; the margin is painted in the
+   card's colour, so the canvas has no edge of its own. */
+.lqg {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.lqg-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto !important;
+  aspect-ratio: 1 / 1;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.lqg-canvas[data-over="true"] { cursor: grab; }
+
+.lqg-canvas[data-over="true"]:active { cursor: grabbing; }
+
+/* ══ Liquid Glass Surface Containers ═══════════════════════
+   Optical container surface modeled after GlassBubble's SDF shader:
+   translucent backdrop refraction, up-left directional rim catch,
+   weaker far-side catch, and soft downward cast shadow. */
+.liquid-glass {
+  background: linear-gradient(
+    148deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.48) 55%,
+    rgba(226, 236, 255, 0.56) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 1px 0 0 rgba(255, 255, 255, 0.55),
+    inset 0 -1px 0 rgba(148, 163, 184, 0.25),
+    0 12px 32px rgba(15, 23, 42, 0.08),
+    0 2px 8px rgba(15, 23, 42, 0.04);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+
+.dark .liquid-glass {
+  background: linear-gradient(
+    148deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(19, 25, 39, 0.62) 42%,
+    rgba(10, 14, 24, 0.72) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 1px 0 0 rgba(255, 255, 255, 0.11),
+    inset 0 -1px 0 rgba(147, 197, 253, 0.14),
+    0 14px 36px rgba(0, 0, 0, 0.45),
+    0 2px 10px rgba(0, 0, 0, 0.26);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+}
+
+.liquid-glass-subtle {
+  background: linear-gradient(
+    148deg,
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(241, 245, 255, 0.42) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    inset 0 -1px 0 rgba(148, 163, 184, 0.18),
+    0 6px 18px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+}
+
+.dark .liquid-glass-subtle {
+  background: linear-gradient(
+    148deg,
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(16, 21, 33, 0.54) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.17),
+    inset 0 -1px 0 rgba(147, 197, 253, 0.1),
+    0 8px 22px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+}
+
+.dark select option {
+  background-color: #0b1120;
+  color: #f8fafc;
+}
+
+/* ══ QuickLiquid Surface & Elastic Button Support ══════════ */
+.nova-ql-surface > .ql-content {
+  width: 100%;
+}
+
+.nova-ql-btn,
+.ql-glass-btn {
+  position: relative;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.nova-ql-btn::after,
+.ql-glass-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: calc(var(--ql-hover, 0) * 0.45);
+  background: radial-gradient(
+    110px circle at var(--ql-hx, 50%) var(--ql-hy, 50%),
+    rgba(255, 255, 255, 0.22),
+    rgba(147, 197, 253, 0.08) 45%,
+    transparent 75%
+  );
+  transition: opacity 180ms ease-out;
+  z-index: 2;
+}
+
+.nova-ql-btn:focus-visible,
+.ql-glass-btn:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nova-ql-btn::after,
+  .ql-glass-btn::after {
+    display: none;
+  }
+}

@@ -1,0 +1,889 @@
+import 'dotenv/config';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import multer from 'multer';
+import {
+  authenticateUserAccount,
+  extractBearerToken,
+  refreshSessionFromCookie,
+  registerUserAccount,
+  requireAuth,
+  signAccessToken,
+  signFileAccessToken,
+  signOutSessionFromRequest,
+  verifyAccessTokenWithSession,
+  verifyBearerToken,
+  verifyCookieCsrf,
+  verifyFileAccessToken,
+  verifyRefreshCookieReadOnly,
+  type AuthenticatedRequest,
+} from './server/auth.ts';
+import {
+  UPLOAD_DIR,
+  clearAllConversations,
+  clearMemories,
+  createConversation,
+  createMemory,
+  createMessage,
+  createProject,
+  deleteAttachment,
+  deleteConversation,
+  deleteMemory,
+  deleteMessagesFrom,
+  deleteProject,
+  getAttachment,
+  getConversation,
+  getMessage,
+  getProject,
+  getSettings,
+  listAttachments,
+  listConversations,
+  listMemories,
+  listMessages,
+  listProjects,
+  touchSessionExpiry,
+  updateConversation,
+  updateMemory,
+  updateProject,
+  updateSettings,
+  type MessageAttachmentRef,
+} from './server/db.ts';
+import {
+  buildAttachmentPartsForPrompt,
+  processUploadedFile,
+} from './server/files.ts';
+import { generateFreeImage, getFreeImageGenCapabilities } from './server/images.ts';
+import { attachLiveVoiceServer } from './server/live.ts';
+import {
+  buildNovaSystemInstruction,
+  buildTurnsWithTokenBudget,
+  embedText,
+  maybeExtractMemories,
+  retrieveRelevantMemories,
+  summarizeOlderMessagesIfNeeded,
+} from './server/memory.ts';
+import {
+  discoverAndProbeProviders,
+  generateQuickText,
+  getRegisteredProviders,
+  streamChatWithOrchestration,
+} from './server/providers.ts';
+import { getGeminiClient, getGeminiTtsClient } from './server/gemini.ts';
+import { REFRESH_TOKEN_TTL_MS } from './server/auth.ts';
+
+const PORT = process.env.NODE_ENV === 'production' ? Number(process.env.PORT) || 3000 : 3000;
+const TMP_UPLOAD_DIR = path.resolve(process.cwd(), 'tmp-uploads');
+fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
+
+const upload = multer({
+  dest: TMP_UPLOAD_DIR,
+  limits: {
+    fileSize: 100 * 1024 * 1024,
+    files: 12,
+  },
+});
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '10mb' }));
+
+// Health check
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, storage: 'json', timestamp: Date.now() });
+});
+
+// Auth endpoints (persistent HttpOnly refresh cookie + short-lived access token)
+app.post('/api/auth/signup', (req, res) => {
+  const { name, email, password } = req.body ?? {};
+  try {
+    const result = registerUserAccount(req, res, {
+      name: String(name ?? ''),
+      email: String(email ?? ''),
+      password: String(password ?? ''),
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Sign up failed.' });
+  }
+});
+
+app.post('/api/auth/signin', (req, res) => {
+  const { email, password } = req.body ?? {};
+  try {
+    const result = authenticateUserAccount(req, res, {
+      email: String(email ?? ''),
+      password: String(password ?? ''),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(401).json({ error: err instanceof Error ? err.message : 'Invalid credentials.' });
+  }
+});
+
+app.get('/api/auth/session', (req, res) => {
+  const bearer = verifyAccessTokenWithSession(extractBearerToken(req));
+  if (bearer) {
+    touchSessionExpiry(bearer.session.id, REFRESH_TOKEN_TTL_MS);
+    const nextAccess = signAccessToken(bearer.user.id, bearer.session.id);
+    res.json({
+      authenticated: true,
+      user: bearer.user,
+      token: nextAccess.token,
+      expiresAt: nextAccess.expiresAt,
+    });
+    return;
+  }
+
+  // Restore session cleanly from persistent HttpOnly refresh cookie without destructive rotation race on startup
+  const restored = refreshSessionFromCookie(req, res, { rotate: false });
+  if (restored.ok) {
+    res.json({
+      authenticated: true,
+      user: restored.user,
+      token: restored.token,
+      expiresAt: restored.expiresAt,
+    });
+    return;
+  }
+
+  res.json({ authenticated: false, code: restored.code });
+});
+
+app.post('/api/auth/refresh', (req, res) => {
+  if (!verifyCookieCsrf(req)) {
+    res.status(403).json({ error: 'Invalid request origin.', code: 'CSRF_REJECTED' });
+    return;
+  }
+  const refreshed = refreshSessionFromCookie(req, res, { rotate: true });
+  if (!refreshed.ok) {
+    res.status(401).json({
+      error: 'Session could not be refreshed. Please sign in.',
+      code: refreshed.code,
+    });
+    return;
+  }
+  res.json({
+    user: refreshed.user,
+    token: refreshed.token,
+    expiresAt: refreshed.expiresAt,
+  });
+});
+
+app.post('/api/auth/signout', (req, res) => {
+  if (!verifyCookieCsrf(req)) {
+    res.status(403).json({ error: 'Invalid request origin.', code: 'CSRF_REJECTED' });
+    return;
+  }
+  const bearer = verifyAccessTokenWithSession(extractBearerToken(req));
+  const cookieAuth = verifyRefreshCookieReadOnly(req);
+  const sessionId = bearer?.session.id || cookieAuth?.session.id;
+  signOutSessionFromRequest(req, res, sessionId);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+  res.json({ user: req.user });
+});
+
+// Settings (authenticated per user)
+app.get('/api/settings', requireAuth, (req: AuthenticatedRequest, res) => {
+  res.json(getSettings(req.user!.id));
+});
+
+app.patch('/api/settings', requireAuth, (req: AuthenticatedRequest, res) => {
+  const updated = updateSettings(req.user!.id, req.body ?? {});
+  res.json(updated);
+});
+
+// Internal Capability Summary (normal UX) + Developer Provider Diagnostics
+app.get('/api/providers', requireAuth, async (req, res) => {
+  const force = req.query.refresh === 'true';
+  await discoverAndProbeProviders(force);
+  res.json({
+    imageGeneration: getFreeImageGenCapabilities(),
+    voiceLiveAvailable: Boolean(getGeminiClient()),
+  });
+});
+
+app.get('/api/providers/diagnostics', requireAuth, async (req, res) => {
+  const force = req.query.refresh === 'true';
+  await discoverAndProbeProviders(force);
+  res.json({
+    providers: getRegisteredProviders(),
+    imageGeneration: getFreeImageGenCapabilities(),
+    voiceLiveAvailable: Boolean(getGeminiClient()),
+  });
+});
+
+// Projects
+app.get('/api/projects', requireAuth, (req: AuthenticatedRequest, res) => {
+  res.json(listProjects(req.user!.id));
+});
+
+app.post('/api/projects', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { name, description, techStack, architectureNotes, constraints } = req.body ?? {};
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    res.status(400).json({ error: 'Project name is required.' });
+    return;
+  }
+  res.status(201).json(
+    createProject(req.user!.id, { name, description, techStack, architectureNotes, constraints })
+  );
+});
+
+app.patch('/api/projects/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const updated = updateProject(req.params.id, req.user!.id, req.body ?? {});
+  if (!updated) {
+    res.status(404).json({ error: 'Project not found.' });
+    return;
+  }
+  res.json(updated);
+});
+
+app.delete('/api/projects/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const ok = deleteProject(req.params.id, req.user!.id);
+  if (!ok) {
+    res.status(404).json({ error: 'Project not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// Conversations & Messages
+app.get('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
+  const search = typeof req.query.q === 'string' ? req.query.q : undefined;
+  res.json(listConversations(req.user!.id, search));
+});
+
+app.post('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { title, projectId, modelPreference } = req.body ?? {};
+  const conv = createConversation(req.user!.id, { title, projectId, modelPreference });
+  res.status(201).json(conv);
+});
+
+app.get('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const conv = getConversation(req.params.id, userId);
+  if (!conv) {
+    res.status(404).json({ error: 'Conversation not found.' });
+    return;
+  }
+  const messages = listMessages(conv.id, userId).map((m) => ({
+    ...m,
+    // Keep underlying provider/model identities strictly internal
+    providerId: null,
+    modelId: null,
+    attachments: m.attachments.map((a) => {
+      const urls = buildSignedFileUrls(a.id, userId, Boolean(a.previewUrl));
+      return {
+        ...a,
+        url: urls.url,
+        previewUrl: urls.previewUrl,
+      };
+    }),
+    generatedImages: m.generatedImages.map((img) => {
+      const ft = signFileAccessToken(img.id, userId);
+      return {
+        ...img,
+        provider: 'NOVA',
+        url: `/api/files/${img.id}?ft=${ft}`,
+      };
+    }),
+  }));
+  res.json({ conversation: conv, messages });
+});
+
+app.patch('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const updated = updateConversation(req.params.id, req.user!.id, req.body ?? {});
+  if (!updated) {
+    res.status(404).json({ error: 'Conversation not found.' });
+    return;
+  }
+  res.json(updated);
+});
+
+app.delete('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const ok = deleteConversation(req.params.id, req.user!.id);
+  if (!ok) {
+    res.status(404).json({ error: 'Conversation not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
+  clearAllConversations(req.user!.id);
+  res.json({ ok: true });
+});
+
+// Memory Management (Chat Memory in JSON DB)
+app.get('/api/memories', requireAuth, (req: AuthenticatedRequest, res) => {
+  const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  res.json(
+    listMemories(req.user!.id, projectId).map((m) => ({
+      id: m.id,
+      category: m.category,
+      projectId: m.projectId,
+      content: m.content,
+      sourceConversationId: m.sourceConversationId,
+      createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
+    }))
+  );
+});
+
+app.post('/api/memories', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const { category, projectId, content } = req.body ?? {};
+  if (!content || typeof content !== 'string' || !content.trim()) {
+    res.status(400).json({ error: 'Memory content is required.' });
+    return;
+  }
+  const validCat = ['preference', 'personal', 'project', 'decision', 'fact'].includes(category)
+    ? category
+    : 'fact';
+  const embedding = await embedText(content.trim());
+  const created = createMemory(req.user!.id, {
+    category: validCat,
+    projectId: projectId || null,
+    content,
+    embedding,
+  });
+  res.status(201).json(created);
+});
+
+app.patch('/api/memories/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const updated = updateMemory(req.params.id, req.user!.id, req.body ?? {});
+  if (!updated) {
+    res.status(404).json({ error: 'Memory not found.' });
+    return;
+  }
+  res.json(updated);
+});
+
+app.delete('/api/memories/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const ok = deleteMemory(req.params.id, req.user!.id);
+  if (!ok) {
+    res.status(404).json({ error: 'Memory not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/memories', requireAuth, (req: AuthenticatedRequest, res) => {
+  const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
+  clearMemories(req.user!.id, projectId);
+  res.json({ ok: true });
+});
+
+// Attachments Upload & Serving
+function buildSignedFileUrls(fileId: string, userId: string, hasPreview: boolean) {
+  const ft = signFileAccessToken(fileId, userId);
+  return {
+    url: `/api/files/${fileId}?ft=${ft}`,
+    previewUrl: hasPreview ? `/api/files/${fileId}?preview=1&ft=${ft}` : null,
+  };
+}
+
+app.get('/api/files', requireAuth, (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const list = listAttachments(userId).map((a) => {
+    const urls = buildSignedFileUrls(a.id, userId, Boolean(a.previewPath));
+    return {
+      id: a.id,
+      originalName: a.originalName,
+      mimeType: a.mimeType,
+      sizeBytes: a.sizeBytes,
+      category: a.category,
+      metadata: a.metadata,
+      url: urls.url,
+      previewUrl: urls.previewUrl,
+      createdAt: a.createdAt,
+    };
+  });
+  res.json(list);
+});
+
+app.post('/api/files/upload', requireAuth, upload.array('files', 12), async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const uploadedFiles = req.files as Express.Multer.File[] | undefined;
+  if (!uploadedFiles || uploadedFiles.length === 0) {
+    res.status(400).json({ error: 'No files uploaded.' });
+    return;
+  }
+
+  try {
+    const processed = [];
+    for (const file of uploadedFiles) {
+      const rec = await processUploadedFile(userId, file);
+      const urls = buildSignedFileUrls(rec.id, userId, Boolean(rec.previewPath));
+      processed.push({
+        id: rec.id,
+        originalName: rec.originalName,
+        mimeType: rec.mimeType,
+        sizeBytes: rec.sizeBytes,
+        category: rec.category,
+        metadata: rec.metadata,
+        extractedPreview: rec.extractedText.slice(0, 400),
+        url: urls.url,
+        previewUrl: urls.previewUrl,
+        createdAt: rec.createdAt,
+      });
+    }
+    res.status(201).json({ files: processed });
+  } catch (err) {
+    for (const file of uploadedFiles) {
+      if (fs.existsSync(file.path)) {
+        fs.unlinkSync(file.path);
+      }
+    }
+    const msg = err instanceof Error ? err.message : 'File processing failed.';
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.get('/api/files/:id', (req, res) => {
+  const rec = getAttachment(req.params.id);
+  if (!rec) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+
+  // Enforce ownership via Bearer token, signed file token, OR persistent HttpOnly session cookie
+  const bearerUser = verifyBearerToken(extractBearerToken(req));
+  const cookieAuth = verifyRefreshCookieReadOnly(req);
+  const ft = typeof req.query.ft === 'string' ? req.query.ft : '';
+  const authorizedByBearer = bearerUser?.id === rec.userId;
+  const authorizedByCookie = cookieAuth?.user.id === rec.userId;
+  const authorizedBySignedToken = verifyFileAccessToken(rec.id, rec.userId, ft);
+
+  if (!authorizedByBearer && !authorizedByCookie && !authorizedBySignedToken) {
+    res.status(401).json({ error: 'Unauthorized file access.' });
+    return;
+  }
+
+  const wantPreview = req.query.preview === '1';
+  const target = wantPreview && rec.previewPath ? rec.previewPath : rec.storagePath;
+  const resolved = path.resolve(target);
+
+  if (!resolved.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
+    res.status(404).json({ error: 'File payload missing.' });
+    return;
+  }
+
+  if (wantPreview && rec.previewPath && rec.previewPath !== rec.storagePath) {
+    res.type('image/jpeg');
+  } else if (rec.mimeType) {
+    res.type(rec.mimeType.split(';')[0].trim());
+  }
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="${encodeURIComponent(rec.originalName)}"`
+  );
+  res.sendFile(resolved);
+});
+
+app.delete('/api/files/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+  const ok = deleteAttachment(req.params.id, req.user!.id);
+  if (!ok) {
+    res.status(404).json({ error: 'File not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// Modular Free Image Generation
+app.post('/api/images/generate', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const { prompt, conversationId } = req.body ?? {};
+  if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+    res.status(400).json({ error: 'Image prompt is required.' });
+    return;
+  }
+  try {
+    const generated = await generateFreeImage(userId, prompt);
+    if (conversationId && typeof conversationId === 'string') {
+      const conv = getConversation(conversationId, userId);
+      if (conv) {
+        createMessage(userId, {
+          conversationId,
+          role: 'user',
+          content: `Generate image: ${prompt.trim()}`,
+        });
+        createMessage(userId, {
+          conversationId,
+          role: 'assistant',
+          content: `Generated image for: "${prompt.trim()}"`,
+          providerId: generated.provider,
+          modelId: generated.provider,
+          generatedImages: [
+            {
+              id: generated.id,
+              prompt: prompt.trim(),
+              url: generated.url,
+              provider: generated.provider,
+            },
+          ],
+        });
+      }
+    }
+    res.json(generated);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Image generation failed.';
+    res.status(503).json({ error: msg });
+  }
+});
+
+// Audio Transcription & TTS endpoints
+app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (req, res) => {
+  const file = req.file;
+  if (!file) {
+    res.status(400).json({ error: 'Audio file is required.' });
+    return;
+  }
+  const ai = getGeminiClient();
+  try {
+    if (!ai) {
+      res.status(503).json({ error: 'Voice transcription is temporarily unavailable.' });
+      return;
+    }
+    const audioBuf = fs.readFileSync(file.path);
+    const result = await ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: file.mimetype || 'audio/webm',
+              data: audioBuf.toString('base64'),
+            },
+          },
+          { text: 'Transcribe this audio accurately. Return only the spoken text.' },
+        ],
+      },
+    });
+    res.json({ text: (result.text ?? '').trim() });
+  } catch {
+    res.status(502).json({ error: 'Audio transcription is temporarily unavailable. Please try again shortly.' });
+  } finally {
+    if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+  }
+});
+
+app.post('/api/audio/tts', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const { text, voiceName } = req.body ?? {};
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    res.status(400).json({ error: 'Text is required.' });
+    return;
+  }
+  const ttsAi = getGeminiTtsClient();
+  if (!ttsAi) {
+    res.status(503).json({ error: 'Voice playback is temporarily unavailable.' });
+    return;
+  }
+  try {
+    const cleanText = text.replace(/[#*`]/g, '').slice(0, 2500);
+    const response = await ttsAi.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [{ role: 'user', parts: [{ text: cleanText }] }],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: voiceName || getSettings(req.user!.id).voiceName || 'Zephyr',
+            },
+          },
+        },
+      },
+    });
+    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!base64Audio) {
+      res.status(502).json({ error: 'Voice playback returned empty audio.' });
+      return;
+    }
+    res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
+  } catch {
+    res.status(502).json({ error: 'Voice playback is temporarily unavailable. Please try again shortly.' });
+  }
+});
+
+// Streaming Chat Endpoint (SSE) scoped per authenticated user
+app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const {
+    conversationId: reqConvId,
+    content,
+    attachmentIds = [],
+    preferredProviderId,
+    editMessageId,
+    regenerateFromMessageId,
+    projectId,
+  } = req.body ?? {};
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  });
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const sendEvent = (data: Record<string, unknown>) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    }
+  };
+
+  try {
+    const settings = getSettings(userId);
+    let conversation = reqConvId ? getConversation(String(reqConvId), userId) : null;
+    if (!conversation) {
+      conversation = createConversation(userId, {
+        title: 'New conversation',
+        projectId: projectId || null,
+        modelPreference: preferredProviderId || settings.primaryProvider || 'auto',
+      });
+    }
+
+    let userText = typeof content === 'string' ? content.trim() : '';
+    let activeAttachmentIds: string[] = Array.isArray(attachmentIds) ? attachmentIds : [];
+
+    if (editMessageId && typeof editMessageId === 'string') {
+      const targetMsg = getMessage(editMessageId, userId);
+      if (targetMsg && targetMsg.conversationId === conversation.id) {
+        if (activeAttachmentIds.length === 0 && targetMsg.attachments.length > 0) {
+          activeAttachmentIds = targetMsg.attachments.map((a) => a.id);
+        }
+        deleteMessagesFrom(conversation.id, userId, targetMsg.createdAt);
+      }
+    } else if (regenerateFromMessageId && typeof regenerateFromMessageId === 'string') {
+      const targetAssistantMsg = getMessage(regenerateFromMessageId, userId);
+      if (targetAssistantMsg && targetAssistantMsg.conversationId === conversation.id) {
+        deleteMessagesFrom(conversation.id, userId, targetAssistantMsg.createdAt);
+        const remaining = listMessages(conversation.id, userId);
+        const lastUser = [...remaining].reverse().find((m) => m.role === 'user');
+        if (lastUser) {
+          userText = lastUser.content;
+          activeAttachmentIds = lastUser.attachments.map((a) => a.id);
+        }
+      }
+    }
+
+    if (!userText && activeAttachmentIds.length === 0) {
+      sendEvent({ type: 'error', message: 'Please enter a message or attach a file.' });
+      res.end();
+      return;
+    }
+
+    const attachmentRefs: MessageAttachmentRef[] = [];
+    for (const id of activeAttachmentIds) {
+      const rec = getAttachment(String(id), userId);
+      if (rec) {
+        const urls = buildSignedFileUrls(rec.id, userId, Boolean(rec.previewPath));
+        attachmentRefs.push({
+          id: rec.id,
+          originalName: rec.originalName,
+          mimeType: rec.mimeType,
+          sizeBytes: rec.sizeBytes,
+          category: rec.category,
+          previewUrl: urls.previewUrl,
+          url: urls.url,
+        });
+      }
+    }
+
+    const isAudioOnly =
+      !userText && attachmentRefs.length > 0 && attachmentRefs.every((a) => a.category === 'audio');
+
+    let savedUserMsg = null;
+    if (!regenerateFromMessageId) {
+      savedUserMsg = createMessage(userId, {
+        conversationId: conversation.id,
+        role: 'user',
+        content: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).'),
+        attachments: attachmentRefs,
+      });
+    }
+
+    const allMsgs = listMessages(conversation.id, userId);
+    if (conversation.title === 'New conversation' && (userText || attachmentRefs[0])) {
+      const seedText = userText || attachmentRefs[0].originalName;
+      const quickTitle = seedText.replace(/\s+/g, ' ').slice(0, 48);
+      updateConversation(conversation.id, userId, { title: quickTitle });
+      conversation.title = quickTitle;
+      if (seedText.length > 48) {
+        generateQuickText(
+          'Create a crisp 3-5 word conversation title without quotes or punctuation.',
+          seedText.slice(0, 300)
+        )
+          .then((t) => {
+            if (t && t.trim()) {
+              updateConversation(conversation!.id, userId, { title: t.trim().slice(0, 60) });
+            }
+          })
+          .catch(() => undefined);
+      }
+    }
+
+    sendEvent({
+      type: 'init',
+      conversationId: conversation.id,
+      title: conversation.title,
+      userMessage: savedUserMsg,
+    });
+
+    const { summary, recentMessages } = await summarizeOlderMessagesIfNeeded(
+      userId,
+      conversation,
+      allMsgs
+    );
+    const activeProject = conversation.projectId
+      ? getProject(conversation.projectId, userId)
+      : null;
+    const memories = await retrieveRelevantMemories(
+      userId,
+      userText,
+      conversation.projectId,
+      8
+    );
+    const systemInstruction = buildNovaSystemInstruction({
+      userName: settings.userName || req.user!.name,
+      language: settings.language,
+      memories,
+      project: activeProject,
+      conversationSummary: summary,
+    });
+
+    const turns = buildTurnsWithTokenBudget(recentMessages);
+    const attachmentBundle = buildAttachmentPartsForPrompt(userId, activeAttachmentIds);
+
+    if (turns.length > 0 && turns[turns.length - 1].role === 'user') {
+      const lastTurn = turns[turns.length - 1];
+      if (lastTurn.text === 'Voice message' && attachmentBundle.hasAudio) {
+        lastTurn.text = 'Please listen to the user’s attached voice message and respond directly and naturally.';
+      }
+      if (attachmentBundle.contextText) {
+        lastTurn.text = `${lastTurn.text}\n\n---\nAttached Context:\n${attachmentBundle.contextText}`;
+      }
+      if (attachmentBundle.inlineParts.length > 0) {
+        lastTurn.inlineParts = attachmentBundle.inlineParts;
+      }
+    }
+
+    const result = await streamChatWithOrchestration({
+      systemInstruction,
+      turns,
+      preferredProviderId: 'auto',
+      autoFallback: true,
+      needsVision: attachmentBundle.hasVision,
+      needsVideo: attachmentBundle.hasVideo,
+      needsAudio: attachmentBundle.hasAudio,
+      hasExtractedFallbackText: Boolean(attachmentBundle.contextText.trim()),
+      enableWebSearch: settings.enableWebSearch,
+      signal: abortController.signal,
+      onRetryReset: () => {
+        sendEvent({ type: 'retry_reset' });
+      },
+      onDelta: (delta) => {
+        sendEvent({ type: 'delta', text: delta });
+      },
+      onGrounding: (sources) => {
+        sendEvent({ type: 'grounding', sources });
+      },
+    });
+
+    const savedAssistantMsg = createMessage(userId, {
+      conversationId: conversation.id,
+      role: 'assistant',
+      content: result.fullText,
+      // Stored internally in DB for diagnostics, omitted in client SSE & chat payload
+      providerId: result.providerId,
+      modelId: result.modelId,
+      grounding: result.grounding,
+    });
+
+    if (settings.enableMemoryExtraction && userText) {
+      maybeExtractMemories(
+        userId,
+        userText,
+        result.fullText,
+        conversation.id,
+        conversation.projectId
+      ).catch(() => undefined);
+    }
+
+    sendEvent({
+      type: 'done',
+      assistantMessage: {
+        ...savedAssistantMsg,
+        providerId: null,
+        modelId: null,
+      },
+      conversationTitle: getConversation(conversation.id, userId)?.title ?? conversation.title,
+    });
+    res.end();
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      res.end();
+      return;
+    }
+    const rawMsg = err instanceof Error ? err.message : '';
+    const safeMsg =
+      rawMsg.startsWith('Image understanding is') || rawMsg.startsWith('Audio analysis is')
+        ? rawMsg
+        : 'I’m temporarily unable to process this request. Please try again shortly.';
+    sendEvent({ type: 'error', message: safeMsg });
+    res.end();
+  }
+});
+
+async function startServer() {
+  const server = http.createServer(app);
+  attachLiveVoiceServer(server);
+
+  const isProd =
+    process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve('dist/index.html'));
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server },
+        ws: hmrDisabled ? false : { server },
+        watch: hmrDisabled ? null : undefined,
+      },
+      appType: 'spa',
+    });
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send('export const createHotContext = () => ({ accept(){}, dispose(){}, prune(){}, invalidate(){}, on(){}, off(){}, send(){} }); export const updateStyle = () => {}; export const removeStyle = () => {};\n');
+      });
+    }
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve('dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on http://0.0.0.0:${PORT}`);
+    discoverAndProbeProviders(false).catch(() => undefined);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,6 @@
+{
+  "name": "NOVA",
+  "description": "An intelligence of your own — personal multi-provider AI assistant with persistent memory, multimodal file analysis, and real-time voice.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

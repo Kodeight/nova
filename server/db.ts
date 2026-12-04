@@ -1,0 +1,900 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const UPLOAD_DIR = path.resolve(DATA_DIR, 'uploads');
+export const JSON_DB_PATH = path.resolve(DATA_DIR, 'nova-db.json');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+export interface UserRecord {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  createdAt: number;
+}
+
+export interface SessionRecord {
+  id: string;
+  tokenHash: string;
+  previousTokenHash?: string | null;
+  rotatedAt?: number;
+  retiredHashes?: string[];
+  userId: string;
+  deviceLabel?: string;
+  expiresAt: number;
+  lastUsedAt?: number;
+  revokedAt?: number | null;
+  createdAt: number;
+}
+
+export interface ProjectRecord {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  techStack: string;
+  architectureNotes: string;
+  constraints: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ConversationRecord {
+  id: string;
+  userId: string;
+  title: string;
+  projectId: string | null;
+  modelPreference: string;
+  summary: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MessageAttachmentRef {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  category: string;
+  previewUrl: string | null;
+  url: string;
+}
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+export interface GeneratedImageRef {
+  id: string;
+  prompt: string;
+  url: string;
+  provider: string;
+}
+
+export interface MessageRecord {
+  id: string;
+  userId: string;
+  conversationId: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  attachments: MessageAttachmentRef[];
+  providerId: string | null;
+  modelId: string | null;
+  grounding: GroundingSource[];
+  generatedImages: GeneratedImageRef[];
+  createdAt: number;
+}
+
+export interface MemoryRecord {
+  id: string;
+  userId: string;
+  category: 'preference' | 'personal' | 'project' | 'decision' | 'fact';
+  projectId: string | null;
+  content: string;
+  embedding: number[] | null;
+  sourceConversationId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AttachmentRecord {
+  id: string;
+  userId: string;
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  category: string;
+  extractedText: string;
+  metadata: Record<string, unknown>;
+  storagePath: string;
+  previewPath: string | null;
+  createdAt: number;
+}
+
+export interface NovaSettings {
+  userName: string;
+  theme: 'dark' | 'midnight' | 'light';
+  language: string;
+  primaryProvider: string;
+  autoFallback: boolean;
+  voiceName: string;
+  speechSpeed: number;
+  enableWebSearch: boolean;
+  enableMemoryExtraction: boolean;
+}
+
+export interface ProviderHealthRecord {
+  providerId: string;
+  status: string;
+  lastSuccessAt: number | null;
+  lastCheckedAt?: number | null;
+  lastError: string | null;
+  cooldownUntil: number;
+  failureCount: number;
+  successCount?: number;
+  totalRequests?: number;
+  avgLatencyMs?: number | null;
+}
+
+interface NovaJsonSchema {
+  users: UserRecord[];
+  sessions: SessionRecord[];
+  projects: ProjectRecord[];
+  conversations: ConversationRecord[];
+  messages: MessageRecord[];
+  memories: MemoryRecord[];
+  attachments: AttachmentRecord[];
+  settingsByUser: Record<string, NovaSettings>;
+  providerHealth: Record<string, ProviderHealthRecord>;
+}
+
+const DEFAULT_SETTINGS: NovaSettings = {
+  userName: '',
+  theme: 'dark',
+  language: 'en',
+  primaryProvider: 'auto',
+  autoFallback: true,
+  voiceName: 'Zephyr',
+  speechSpeed: 1.0,
+  enableWebSearch: true,
+  enableMemoryExtraction: true,
+};
+
+function createEmptyDb(): NovaJsonSchema {
+  return {
+    users: [],
+    sessions: [],
+    projects: [],
+    conversations: [],
+    messages: [],
+    memories: [],
+    attachments: [],
+    settingsByUser: {},
+    providerHealth: {},
+  };
+}
+
+function loadJsonDb(): NovaJsonSchema {
+  if (!fs.existsSync(JSON_DB_PATH)) {
+    const empty = createEmptyDb();
+    persistJsonDb(empty);
+    return empty;
+  }
+  const raw = fs.readFileSync(JSON_DB_PATH, 'utf8');
+  if (!raw.trim()) {
+    const empty = createEmptyDb();
+    persistJsonDb(empty);
+    return empty;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<NovaJsonSchema>;
+    const normalizedSessions = Array.isArray(parsed.sessions)
+      ? parsed.sessions.map((s) => ({
+          ...s,
+          id: s.id || crypto.randomUUID(),
+          retiredHashes: Array.isArray(s.retiredHashes) ? s.retiredHashes : [],
+          revokedAt: s.revokedAt ?? null,
+        }))
+      : [];
+    return {
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      sessions: normalizedSessions,
+      projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+      conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+      memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+      attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+      settingsByUser:
+        parsed.settingsByUser && typeof parsed.settingsByUser === 'object'
+          ? parsed.settingsByUser
+          : {},
+      providerHealth:
+        parsed.providerHealth && typeof parsed.providerHealth === 'object'
+          ? parsed.providerHealth
+          : {},
+    };
+  } catch (err) {
+    // Preserve corrupted file as backup rather than destroying user sessions/history silently
+    const backupPath = `${JSON_DB_PATH}.corrupt.${Date.now()}.bak`;
+    try {
+      fs.copyFileSync(JSON_DB_PATH, backupPath);
+    } catch {
+      // Ignore backup error
+    }
+    throw new Error(`Failed to parse ${JSON_DB_PATH}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function persistJsonDb(data: NovaJsonSchema): void {
+  const tmpPath = `${JSON_DB_PATH}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, JSON_DB_PATH);
+}
+
+const store: NovaJsonSchema = loadJsonDb();
+
+function saveStore(): void {
+  persistJsonDb(store);
+}
+
+// Clean up legacy SQLite files if present so JSON DB is single source of truth
+for (const legacyFile of ['nova.db', 'nova.db-wal', 'nova.db-shm']) {
+  const p = path.resolve(DATA_DIR, legacyFile);
+  if (fs.existsSync(p)) {
+    try {
+      fs.unlinkSync(p);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+// Users & Sessions
+export function findUserByEmail(email: string): UserRecord | null {
+  const normalized = email.trim().toLowerCase();
+  return store.users.find((u) => u.email === normalized) ?? null;
+}
+
+export function findUserById(id: string): UserRecord | null {
+  return store.users.find((u) => u.id === id) ?? null;
+}
+
+export function createUser(input: {
+  name: string;
+  email: string;
+  passwordHash: string;
+}): UserRecord {
+  const now = Date.now();
+  const user: UserRecord = {
+    id: crypto.randomUUID(),
+    name: input.name.trim(),
+    email: input.email.trim().toLowerCase(),
+    passwordHash: input.passwordHash,
+    createdAt: now,
+  };
+  store.users.push(user);
+  store.settingsByUser[user.id] = {
+    ...DEFAULT_SETTINGS,
+    userName: user.name,
+  };
+  saveStore();
+  return user;
+}
+
+export function createSession(
+  userId: string,
+  tokenHash: string,
+  ttlMs: number,
+  deviceLabel?: string
+): SessionRecord {
+  const now = Date.now();
+  // Clean up only sessions that were explicitly revoked > 7 days ago or truly expired
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  store.sessions = store.sessions.filter((s) => {
+    if (s.revokedAt && now - s.revokedAt > sevenDaysMs) return false;
+    return s.expiresAt > now;
+  });
+  const rec: SessionRecord = {
+    id: crypto.randomUUID(),
+    tokenHash,
+    previousTokenHash: null,
+    rotatedAt: now,
+    retiredHashes: [],
+    userId,
+    deviceLabel: deviceLabel?.slice(0, 120),
+    expiresAt: now + ttlMs,
+    lastUsedAt: now,
+    revokedAt: null,
+    createdAt: now,
+  };
+  store.sessions.push(rec);
+  saveStore();
+  return rec;
+}
+
+export function findSessionById(sessionId: string): SessionRecord | null {
+  const now = Date.now();
+  const session = store.sessions.find((s) => s.id === sessionId);
+  if (!session) return null;
+  if (session.revokedAt || session.expiresAt <= now) {
+    return null;
+  }
+  return session;
+}
+
+export function findSessionByTokenHash(tokenHash: string): SessionRecord | null {
+  const now = Date.now();
+  const session = store.sessions.find((s) => s.tokenHash === tokenHash);
+  if (!session) return null;
+  if (session.revokedAt || session.expiresAt <= now) {
+    return null;
+  }
+  return session;
+}
+
+export function getRawSessionForRefresh(sessionId: string): SessionRecord | null {
+  return store.sessions.find((s) => s.id === sessionId) ?? null;
+}
+
+export function rotateSessionRefreshToken(
+  sessionId: string,
+  newTokenHash: string,
+  ttlMs: number
+): SessionRecord | null {
+  const idx = store.sessions.findIndex((s) => s.id === sessionId);
+  if (idx === -1) return null;
+  const session = store.sessions[idx];
+  const now = Date.now();
+  const retired = [...(session.retiredHashes ?? [])];
+  if (session.previousTokenHash && session.previousTokenHash !== newTokenHash) {
+    retired.push(session.previousTokenHash);
+  }
+  const updated: SessionRecord = {
+    ...session,
+    previousTokenHash: session.tokenHash,
+    tokenHash: newTokenHash,
+    rotatedAt: now,
+    retiredHashes: retired.slice(-12),
+    lastUsedAt: now,
+    expiresAt: now + ttlMs,
+  };
+  store.sessions[idx] = updated;
+  saveStore();
+  return updated;
+}
+
+export function touchSessionExpiry(sessionId: string, ttlMs: number): SessionRecord | null {
+  const idx = store.sessions.findIndex((s) => s.id === sessionId);
+  if (idx === -1) return null;
+  const now = Date.now();
+  const updated: SessionRecord = {
+    ...store.sessions[idx],
+    lastUsedAt: now,
+    expiresAt: now + ttlMs,
+  };
+  store.sessions[idx] = updated;
+  saveStore();
+  return updated;
+}
+
+export function revokeSessionById(sessionId: string): void {
+  const idx = store.sessions.findIndex((s) => s.id === sessionId);
+  if (idx === -1) return;
+  store.sessions[idx] = {
+    ...store.sessions[idx],
+    revokedAt: Date.now(),
+  };
+  saveStore();
+}
+
+export function deleteSessionByTokenHash(tokenHash: string): void {
+  const idx = store.sessions.findIndex((s) => s.tokenHash === tokenHash);
+  if (idx === -1) return;
+  store.sessions[idx] = {
+    ...store.sessions[idx],
+    revokedAt: Date.now(),
+  };
+  saveStore();
+}
+
+// Settings (per-user)
+export function getSettings(userId: string): NovaSettings {
+  const existing = store.settingsByUser[userId];
+  return { ...DEFAULT_SETTINGS, ...(existing ?? {}) };
+}
+
+export function updateSettings(userId: string, patch: Partial<NovaSettings>): NovaSettings {
+  const current = getSettings(userId);
+  const next: NovaSettings = { ...current };
+  for (const key of Object.keys(DEFAULT_SETTINGS) as Array<keyof NovaSettings>) {
+    if (patch[key] !== undefined) {
+      (next as unknown as Record<string, unknown>)[key] = patch[key];
+    }
+  }
+  store.settingsByUser[userId] = next;
+  saveStore();
+  return next;
+}
+
+// Projects (per-user)
+export function listProjects(userId: string): ProjectRecord[] {
+  return store.projects
+    .filter((p) => p.userId === userId)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function getProject(id: string, userId: string): ProjectRecord | null {
+  return store.projects.find((p) => p.id === id && p.userId === userId) ?? null;
+}
+
+export function createProject(
+  userId: string,
+  input: {
+    name: string;
+    description?: string;
+    techStack?: string;
+    architectureNotes?: string;
+    constraints?: string;
+  }
+): ProjectRecord {
+  const now = Date.now();
+  const rec: ProjectRecord = {
+    id: crypto.randomUUID(),
+    userId,
+    name: input.name.trim(),
+    description: (input.description ?? '').trim(),
+    techStack: (input.techStack ?? '').trim(),
+    architectureNotes: (input.architectureNotes ?? '').trim(),
+    constraints: (input.constraints ?? '').trim(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.projects.push(rec);
+  saveStore();
+  return rec;
+}
+
+export function updateProject(
+  id: string,
+  userId: string,
+  patch: Partial<{
+    name: string;
+    description: string;
+    techStack: string;
+    architectureNotes: string;
+    constraints: string;
+  }>
+): ProjectRecord | null {
+  const idx = store.projects.findIndex((p) => p.id === id && p.userId === userId);
+  if (idx === -1) return null;
+  const existing = store.projects[idx];
+  const updated: ProjectRecord = {
+    ...existing,
+    name: patch.name !== undefined ? patch.name.trim() : existing.name,
+    description: patch.description !== undefined ? patch.description.trim() : existing.description,
+    techStack: patch.techStack !== undefined ? patch.techStack.trim() : existing.techStack,
+    architectureNotes:
+      patch.architectureNotes !== undefined
+        ? patch.architectureNotes.trim()
+        : existing.architectureNotes,
+    constraints: patch.constraints !== undefined ? patch.constraints.trim() : existing.constraints,
+    updatedAt: Date.now(),
+  };
+  store.projects[idx] = updated;
+  saveStore();
+  return updated;
+}
+
+export function deleteProject(id: string, userId: string): boolean {
+  const before = store.projects.length;
+  store.projects = store.projects.filter((p) => !(p.id === id && p.userId === userId));
+  if (store.projects.length === before) return false;
+  for (const c of store.conversations) {
+    if (c.userId === userId && c.projectId === id) c.projectId = null;
+  }
+  for (const m of store.memories) {
+    if (m.userId === userId && m.projectId === id) m.projectId = null;
+  }
+  saveStore();
+  return true;
+}
+
+// Conversations (per-user)
+export function listConversations(userId: string, search?: string): ConversationRecord[] {
+  const userConvs = store.conversations.filter((c) => c.userId === userId);
+  const q = search?.trim().toLowerCase();
+  const filtered = q
+    ? userConvs.filter((c) => {
+        if (c.title.toLowerCase().includes(q)) return true;
+        return store.messages.some(
+          (m) => m.conversationId === c.id && m.userId === userId && m.content.toLowerCase().includes(q)
+        );
+      })
+    : userConvs;
+  return [...filtered].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function getConversation(id: string, userId: string): ConversationRecord | null {
+  return store.conversations.find((c) => c.id === id && c.userId === userId) ?? null;
+}
+
+export function createConversation(
+  userId: string,
+  input?: {
+    id?: string;
+    title?: string;
+    projectId?: string | null;
+    modelPreference?: string;
+  }
+): ConversationRecord {
+  const now = Date.now();
+  const rec: ConversationRecord = {
+    id: input?.id || crypto.randomUUID(),
+    userId,
+    title: (input?.title ?? 'New conversation').trim(),
+    projectId: input?.projectId ?? null,
+    modelPreference: input?.modelPreference ?? 'auto',
+    summary: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.conversations.push(rec);
+  saveStore();
+  return rec;
+}
+
+export function updateConversation(
+  id: string,
+  userId: string,
+  patch: Partial<{
+    title: string;
+    projectId: string | null;
+    modelPreference: string;
+    summary: string;
+  }>
+): ConversationRecord | null {
+  const idx = store.conversations.findIndex((c) => c.id === id && c.userId === userId);
+  if (idx === -1) return null;
+  const existing = store.conversations[idx];
+  const updated: ConversationRecord = {
+    ...existing,
+    title: patch.title !== undefined ? patch.title.trim() : existing.title,
+    projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
+    modelPreference:
+      patch.modelPreference !== undefined ? patch.modelPreference : existing.modelPreference,
+    summary: patch.summary !== undefined ? patch.summary : existing.summary,
+    updatedAt: Date.now(),
+  };
+  store.conversations[idx] = updated;
+  saveStore();
+  return updated;
+}
+
+export function deleteConversation(id: string, userId: string): boolean {
+  const before = store.conversations.length;
+  store.conversations = store.conversations.filter((c) => !(c.id === id && c.userId === userId));
+  if (store.conversations.length === before) return false;
+  store.messages = store.messages.filter(
+    (m) => !(m.conversationId === id && m.userId === userId)
+  );
+  saveStore();
+  return true;
+}
+
+export function clearAllConversations(userId: string): void {
+  store.conversations = store.conversations.filter((c) => c.userId !== userId);
+  store.messages = store.messages.filter((m) => m.userId !== userId);
+  saveStore();
+}
+
+// Messages (per-user)
+export function listMessages(conversationId: string, userId: string): MessageRecord[] {
+  return store.messages
+    .filter((m) => m.conversationId === conversationId && m.userId === userId)
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export function createMessage(
+  userId: string,
+  input: {
+    id?: string;
+    conversationId: string;
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+    attachments?: MessageAttachmentRef[];
+    providerId?: string | null;
+    modelId?: string | null;
+    grounding?: GroundingSource[];
+    generatedImages?: GeneratedImageRef[];
+  }
+): MessageRecord {
+  const now = Date.now();
+  const rec: MessageRecord = {
+    id: input.id || crypto.randomUUID(),
+    userId,
+    conversationId: input.conversationId,
+    role: input.role,
+    content: input.content,
+    attachments: input.attachments ?? [],
+    providerId: input.providerId ?? null,
+    modelId: input.modelId ?? null,
+    grounding: input.grounding ?? [],
+    generatedImages: input.generatedImages ?? [],
+    createdAt: now,
+  };
+  store.messages.push(rec);
+  const conv = store.conversations.find(
+    (c) => c.id === input.conversationId && c.userId === userId
+  );
+  if (conv) {
+    conv.updatedAt = now;
+  }
+  saveStore();
+  return rec;
+}
+
+export function deleteMessagesFrom(
+  conversationId: string,
+  userId: string,
+  fromCreatedAt: number
+): void {
+  store.messages = store.messages.filter(
+    (m) =>
+      !(m.conversationId === conversationId && m.userId === userId && m.createdAt >= fromCreatedAt)
+  );
+  saveStore();
+}
+
+export function getMessage(id: string, userId: string): MessageRecord | null {
+  return store.messages.find((m) => m.id === id && m.userId === userId) ?? null;
+}
+
+// Memories (per-user)
+export function listMemories(userId: string, projectId?: string | null): MemoryRecord[] {
+  const userMemories = store.memories.filter((m) => m.userId === userId);
+  const filtered = projectId
+    ? userMemories.filter((m) => m.projectId === projectId || m.projectId === null)
+    : userMemories;
+  return [...filtered].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function createMemory(
+  userId: string,
+  input: {
+    category: MemoryRecord['category'];
+    projectId?: string | null;
+    content: string;
+    embedding?: number[] | null;
+    sourceConversationId?: string | null;
+  }
+): MemoryRecord {
+  const now = Date.now();
+  const rec: MemoryRecord = {
+    id: crypto.randomUUID(),
+    userId,
+    category: input.category,
+    projectId: input.projectId ?? null,
+    content: input.content.trim(),
+    embedding: input.embedding ?? null,
+    sourceConversationId: input.sourceConversationId ?? null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.memories.push(rec);
+  saveStore();
+  return rec;
+}
+
+export function updateMemory(
+  id: string,
+  userId: string,
+  patch: Partial<{ category: MemoryRecord['category']; content: string; projectId: string | null }>
+): MemoryRecord | null {
+  const idx = store.memories.findIndex((m) => m.id === id && m.userId === userId);
+  if (idx === -1) return null;
+  const existing = store.memories[idx];
+  const updated: MemoryRecord = {
+    ...existing,
+    category: patch.category ?? existing.category,
+    content: patch.content !== undefined ? patch.content.trim() : existing.content,
+    projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
+    updatedAt: Date.now(),
+  };
+  store.memories[idx] = updated;
+  saveStore();
+  return updated;
+}
+
+export function deleteMemory(id: string, userId: string): boolean {
+  const before = store.memories.length;
+  store.memories = store.memories.filter((m) => !(m.id === id && m.userId === userId));
+  if (store.memories.length === before) return false;
+  saveStore();
+  return true;
+}
+
+export function clearMemories(userId: string, projectId?: string | null): void {
+  if (projectId) {
+    store.memories = store.memories.filter(
+      (m) => !(m.userId === userId && m.projectId === projectId)
+    );
+  } else {
+    store.memories = store.memories.filter((m) => m.userId !== userId);
+  }
+  saveStore();
+}
+
+// Attachments (per-user)
+export function createAttachmentRecord(
+  userId: string,
+  input: {
+    id?: string;
+    filename: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    category: string;
+    extractedText: string;
+    metadata: Record<string, unknown>;
+    storagePath: string;
+    previewPath: string | null;
+  }
+): AttachmentRecord {
+  const rec: AttachmentRecord = {
+    id: input.id || crypto.randomUUID(),
+    userId,
+    filename: input.filename,
+    originalName: input.originalName,
+    mimeType: input.mimeType,
+    sizeBytes: input.sizeBytes,
+    category: input.category,
+    extractedText: input.extractedText,
+    metadata: input.metadata,
+    storagePath: input.storagePath,
+    previewPath: input.previewPath,
+    createdAt: Date.now(),
+  };
+  store.attachments.push(rec);
+  saveStore();
+  return rec;
+}
+
+export function getAttachment(id: string, userId?: string): AttachmentRecord | null {
+  if (userId) {
+    return store.attachments.find((a) => a.id === id && a.userId === userId) ?? null;
+  }
+  return store.attachments.find((a) => a.id === id) ?? null;
+}
+
+export function listAttachments(userId: string): AttachmentRecord[] {
+  return store.attachments
+    .filter((a) => a.userId === userId)
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function deleteAttachment(id: string, userId: string): boolean {
+  const existing = getAttachment(id, userId);
+  if (!existing) return false;
+  const resolved = path.resolve(existing.storagePath);
+  if (resolved.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(resolved)) {
+    fs.unlinkSync(resolved);
+  }
+  if (existing.previewPath) {
+    const resolvedPreview = path.resolve(existing.previewPath);
+    if (resolvedPreview.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(resolvedPreview)) {
+      fs.unlinkSync(resolvedPreview);
+    }
+  }
+  store.attachments = store.attachments.filter((a) => !(a.id === id && a.userId === userId));
+  saveStore();
+  return true;
+}
+
+// Provider Health
+export function getProviderHealth(providerId: string): ProviderHealthRecord {
+  const rec = store.providerHealth[providerId];
+  return {
+    providerId,
+    status: rec?.status ?? 'healthy',
+    lastSuccessAt: rec?.lastSuccessAt ?? null,
+    lastCheckedAt: rec?.lastCheckedAt ?? null,
+    lastError: rec?.lastError ?? null,
+    cooldownUntil: rec?.cooldownUntil ?? 0,
+    failureCount: rec?.failureCount ?? 0,
+    successCount: rec?.successCount ?? 0,
+    totalRequests: rec?.totalRequests ?? 0,
+    avgLatencyMs: rec?.avgLatencyMs ?? null,
+  };
+}
+
+export function recordProviderSuccess(providerId: string, latencyMs?: number): void {
+  const prev = getProviderHealth(providerId);
+  const now = Date.now();
+  const prevAvg = prev.avgLatencyMs;
+  const nextAvg =
+    typeof latencyMs === 'number' && latencyMs > 0
+      ? prevAvg
+        ? Math.round(prevAvg * 0.7 + latencyMs * 0.3)
+        : Math.round(latencyMs)
+      : prevAvg ?? null;
+
+  store.providerHealth[providerId] = {
+    providerId,
+    status: 'healthy',
+    lastSuccessAt: now,
+    lastCheckedAt: now,
+    lastError: null,
+    cooldownUntil: 0,
+    failureCount: 0,
+    successCount: (prev.successCount ?? 0) + 1,
+    totalRequests: (prev.totalRequests ?? 0) + 1,
+    avgLatencyMs: nextAvg,
+  };
+  saveStore();
+}
+
+export function recordProviderFailure(
+  providerId: string,
+  errorMessage: string,
+  isQuotaOrRateLimit: boolean,
+  cooldownOverrideSec?: number
+): void {
+  const prev = getProviderHealth(providerId);
+  const failures = prev.failureCount + 1;
+  const cooldownSeconds =
+    cooldownOverrideSec ??
+    (isQuotaOrRateLimit
+      ? Math.min(60 * Math.pow(2, Math.min(failures - 1, 4)), 900)
+      : Math.min(20 * failures, 180));
+  const now = Date.now();
+  const cooldownUntil = now + cooldownSeconds * 1000;
+  store.providerHealth[providerId] = {
+    providerId,
+    status: 'cooldown',
+    lastSuccessAt: prev.lastSuccessAt,
+    lastCheckedAt: now,
+    lastError: errorMessage.slice(0, 400),
+    cooldownUntil,
+    failureCount: failures,
+    successCount: prev.successCount ?? 0,
+    totalRequests: (prev.totalRequests ?? 0) + 1,
+    avgLatencyMs: prev.avgLatencyMs ?? null,
+  };
+  saveStore();
+}
+
+export function recordProviderProbe(
+  providerId: string,
+  ok: boolean,
+  latencyMs?: number,
+  errorMessage?: string
+): void {
+  const prev = getProviderHealth(providerId);
+  const now = Date.now();
+  if (ok) {
+    store.providerHealth[providerId] = {
+      ...prev,
+      status: prev.cooldownUntil > now ? 'cooldown' : 'healthy',
+      lastCheckedAt: now,
+      avgLatencyMs:
+        typeof latencyMs === 'number' && latencyMs > 0
+          ? prev.avgLatencyMs
+            ? Math.round(prev.avgLatencyMs * 0.7 + latencyMs * 0.3)
+            : Math.round(latencyMs)
+          : prev.avgLatencyMs ?? null,
+    };
+  } else {
+    store.providerHealth[providerId] = {
+      ...prev,
+      lastCheckedAt: now,
+      lastError: errorMessage ? errorMessage.slice(0, 400) : prev.lastError,
+    };
+  }
+  saveStore();
+}
