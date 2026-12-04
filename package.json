@@ -30,6 +30,7 @@
     "motion": "^12.23.24",
     "multer": "^2.5.0",
     "pdf-parse": "^2.4.5",
+    "quick-liquid": "^0.2.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "react-markdown": "^10.1.0",
