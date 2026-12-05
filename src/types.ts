@@ -133,5 +133,18 @@ export interface UploadedAttachment extends MessageAttachmentRef {
   metadata?: Record<string, unknown>;
 }
 
+export interface ComposerAttachmentItem {
+  localId: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  category: string;
+  localPreviewUrl: string | null;
+  status: 'uploading' | 'ready' | 'error';
+  progress: number;
+  error?: string;
+  uploaded?: UploadedAttachment;
+}
+
 export type ActiveView = 'chat' | 'projects' | 'create' | 'memory' | 'settings' | 'search';
 export type SettingsSection = 'account' | 'preferences' | 'ai' | 'data' | 'about';

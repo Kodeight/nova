@@ -1,31 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowUp,
   AudioLines,
   Camera,
+  FileCode2,
   FileText,
   Film,
   FolderArchive,
   Image as ImageIcon,
   Loader2,
   Mic,
+  Music,
   Paperclip,
   Plus,
+  RotateCcw,
   Square,
   X,
 } from 'lucide-react';
 import { formatMmSs, useLiveDictation } from '../hooks/useLiveDictation';
-import type { UploadedAttachment } from '../types';
+import {
+  formatAttachmentBytes,
+  getAttachmentExtensionLabel,
+} from '../lib/attachmentUtils';
+import type { ComposerAttachmentItem } from '../types';
 import { NovaGlassBar, useElasticInteractive } from './LiquidSurface';
 
 interface ComposerProps {
   value: string;
   onChange: (val: string) => void;
-  attachments: UploadedAttachment[];
+  attachments: ComposerAttachmentItem[];
   onUploadFiles: (files: FileList | File[]) => Promise<void>;
-  onRemoveAttachment: (id: string) => void;
-  uploading: boolean;
-  uploadProgress: number;
+  onRemoveAttachment: (localId: string) => void;
+  onRetryAttachment: (localId: string) => void;
   isStreaming: boolean;
   onSend: () => void;
   onStop: () => void;
@@ -35,11 +42,219 @@ interface ComposerProps {
   disabled?: boolean;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+interface AttachmentThumbnailCardProps {
+  att: ComposerAttachmentItem;
+  isLight: boolean;
+  onRemove: (localId: string) => void;
+  onRetry: (localId: string) => void;
 }
+
+const AttachmentPreviewCard: React.FC<AttachmentThumbnailCardProps> = ({
+  att,
+  isLight,
+  onRemove,
+  onRetry,
+}) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  const previewSrc = att.localPreviewUrl || att.uploaded?.previewUrl || att.uploaded?.url || '';
+  const extLabel = getAttachmentExtensionLabel(att.name, att.mimeType);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [previewSrc]);
+
+  if (att.category === 'image') {
+    return (
+      <div
+        className={`group relative w-[60px] h-[60px] sm:w-16 sm:h-16 rounded-[12px] shrink-0 overflow-hidden select-none ${
+          att.status === 'error'
+            ? isLight
+              ? 'bg-red-50 border border-red-300'
+              : 'bg-red-950/40 border border-red-400/50'
+            : isLight
+              ? 'bg-slate-100 border border-slate-200/90'
+              : 'bg-[#13161F] border border-white/10'
+        }`}
+        title={att.name}
+      >
+        {previewSrc && !imgFailed ? (
+          <img
+            src={previewSrc}
+            alt={att.name}
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className={`w-full h-full object-cover block transition-opacity ${
+              att.status === 'uploading' ? 'opacity-65' : 'opacity-100'
+            }`}
+          />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-0.5 px-1">
+            <ImageIcon
+              className={`w-4 h-4 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}
+            />
+            <span
+              className={`text-[9px] font-semibold tracking-wide uppercase ${
+                isLight ? 'text-slate-500' : 'text-slate-400'
+              }`}
+            >
+              {extLabel}
+            </span>
+          </div>
+        )}
+
+        {att.status === 'uploading' && (
+          <div className="absolute inset-0 bg-black/45 backdrop-blur-[1px] flex flex-col items-center justify-center gap-0.5 pointer-events-none">
+            <Loader2 className="w-4 h-4 text-white animate-spin" />
+            {att.progress > 0 && (
+              <span className="text-[9px] font-medium text-white/90 tabular-nums leading-none">
+                {att.progress}%
+              </span>
+            )}
+          </div>
+        )}
+
+        {att.status === 'error' && (
+          <button
+            type="button"
+            onClick={() => onRetry(att.localId)}
+            className="absolute inset-0 bg-black/60 hover:bg-black/70 flex flex-col items-center justify-center gap-0.5 text-red-200 cursor-pointer transition-colors"
+            aria-label={`Retry uploading ${att.name}`}
+            title={att.error || 'Upload failed — tap to retry'}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="text-[9px] font-medium leading-none">Retry</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove(att.localId);
+          }}
+          className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/75 hover:bg-black text-white border border-white/15 flex items-center justify-center shadow-sm transition-colors cursor-pointer z-10"
+          aria-label={`Remove ${att.name}`}
+          title={`Remove ${att.name}`}
+        >
+          <X className="w-3 h-3" strokeWidth={2.5} />
+        </button>
+      </div>
+    );
+  }
+
+  const renderFileIcon = () => {
+    if (att.status === 'uploading') {
+      return <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />;
+    }
+    if (att.status === 'error') {
+      return <AlertCircle className="w-4 h-4 text-red-400" />;
+    }
+    if (att.category === 'video') return <Film className="w-4 h-4 text-sky-400" />;
+    if (att.category === 'audio') return <Music className="w-4 h-4 text-violet-400" />;
+    if (att.category === 'archive') return <FolderArchive className="w-4 h-4 text-amber-400" />;
+    if (att.category === 'code') return <FileCode2 className="w-4 h-4 text-cyan-400" />;
+    return <FileText className="w-4 h-4 text-blue-400" />;
+  };
+
+  const iconContainerClass =
+    att.status === 'error'
+      ? isLight
+        ? 'bg-red-100'
+        : 'bg-red-500/15'
+      : att.category === 'video'
+        ? isLight
+          ? 'bg-sky-100'
+          : 'bg-sky-500/15'
+        : att.category === 'audio'
+          ? isLight
+            ? 'bg-violet-100'
+            : 'bg-violet-500/15'
+          : att.category === 'archive'
+            ? isLight
+              ? 'bg-amber-100'
+              : 'bg-amber-500/15'
+            : att.category === 'code'
+              ? isLight
+                ? 'bg-cyan-100'
+                : 'bg-cyan-500/15'
+              : isLight
+                ? 'bg-blue-50'
+                : 'bg-blue-500/15';
+
+  return (
+    <div
+      className={`group relative h-[60px] sm:h-16 min-w-[168px] max-w-[228px] shrink-0 rounded-[12px] flex items-center gap-2.5 pl-2.5 pr-7 py-2 select-none ${
+        att.status === 'error'
+          ? isLight
+            ? 'bg-red-50/95 border border-red-300 text-slate-900'
+            : 'bg-red-950/35 border border-red-400/45 text-slate-100'
+          : isLight
+            ? 'bg-white/95 border border-slate-200/90 text-slate-800'
+            : 'bg-[#13161F]/95 border border-white/[0.08] text-slate-100'
+      }`}
+      title={att.name}
+    >
+      <div
+        className={`w-9 h-9 rounded-[10px] shrink-0 flex items-center justify-center ${iconContainerClass}`}
+      >
+        {renderFileIcon()}
+      </div>
+
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-medium truncate leading-tight">{att.name}</p>
+        {att.status === 'uploading' ? (
+          <p
+            className={`mt-0.5 text-[10px] font-medium tabular-nums truncate ${
+              isLight ? 'text-blue-600' : 'text-blue-300'
+            }`}
+          >
+            Uploading{att.progress > 0 ? ` · ${att.progress}%` : '...'}
+          </p>
+        ) : att.status === 'error' ? (
+          <button
+            type="button"
+            onClick={() => onRetry(att.localId)}
+            className={`mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium cursor-pointer ${
+              isLight
+                ? 'text-red-600 hover:text-red-700'
+                : 'text-red-300 hover:text-red-200'
+            }`}
+          >
+            <RotateCcw className="w-2.5 h-2.5" />
+            <span>Failed · Retry</span>
+          </button>
+        ) : (
+          <p
+            className={`mt-0.5 flex items-center gap-1 text-[10px] font-medium tracking-wide truncate ${
+              isLight ? 'text-slate-500' : 'text-slate-400'
+            }`}
+          >
+            <span className="uppercase">{extLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{formatAttachmentBytes(att.sizeBytes)}</span>
+          </p>
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove(att.localId);
+        }}
+        className={`absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+          isLight
+            ? 'bg-slate-200/90 hover:bg-slate-300 text-slate-700'
+            : 'bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white'
+        }`}
+        aria-label={`Remove ${att.name}`}
+        title={`Remove ${att.name}`}
+      >
+        <X className="w-3 h-3" strokeWidth={2.5} />
+      </button>
+    </div>
+  );
+};
 
 export const Composer: React.FC<ComposerProps> = ({
   value,
@@ -47,8 +262,7 @@ export const Composer: React.FC<ComposerProps> = ({
   attachments,
   onUploadFiles,
   onRemoveAttachment,
-  uploading,
-  uploadProgress,
+  onRetryAttachment,
   isStreaming,
   onSend,
   onStop,
@@ -115,8 +329,11 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [menuOpen]);
 
   const hasText = value.trim().length > 0;
-  const canSend = (hasText || attachments.length > 0) && !uploading && !disabled;
+  const hasUploading = attachments.some((att) => att.status === 'uploading');
+  const hasReadyAttachments = attachments.some((att) => att.status === 'ready' && att.uploaded);
+  const canSend = (hasText || hasReadyAttachments) && !hasUploading && !disabled;
   const isDictating = dictation.status !== 'idle';
+  const hasAttachments = attachments.length > 0;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -142,7 +359,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleMicClick = () => {
-    if (disabled || uploading || dictation.status !== 'idle') return;
+    if (disabled || hasUploading || dictation.status !== 'idle') return;
     setMenuOpen(false);
     void dictation.startDictation();
   };
@@ -153,13 +370,6 @@ export const Composer: React.FC<ComposerProps> = ({
       await dictation.stopDictation();
     }
     onSend();
-  };
-
-  const renderCategoryIcon = (cat: string) => {
-    if (cat === 'image') return <ImageIcon className="w-4 h-4 text-blue-400" />;
-    if (cat === 'video') return <Film className="w-4 h-4 text-sky-400" />;
-    if (cat === 'archive') return <FolderArchive className="w-4 h-4 text-amber-400" />;
-    return <FileText className="w-4 h-4 text-slate-300" />;
   };
 
   return (
@@ -179,62 +389,6 @@ export const Composer: React.FC<ComposerProps> = ({
           >
             <X className="w-3.5 h-3.5" />
           </button>
-        </div>
-      )}
-
-      {/* Attachment Previews Strip */}
-      {(attachments.length > 0 || uploading) && (
-        <div className="mb-2.5 flex flex-wrap gap-2 px-1">
-          {attachments.map((att) => (
-            <div
-              key={att.id}
-              className={`group relative flex items-center gap-2.5 pr-3 pl-2 py-1.5 rounded-2xl max-w-[240px] ${
-                isLight
-                  ? 'bg-white/85 border border-slate-200 text-slate-800'
-                  : 'bg-[#1C202E] border border-white/[0.08] text-slate-100'
-              }`}
-            >
-              {att.previewUrl ? (
-                <img
-                  src={att.previewUrl}
-                  alt={att.originalName}
-                  referrerPolicy="no-referrer"
-                  className="w-9 h-9 rounded-xl object-cover shrink-0 bg-black/40"
-                />
-              ) : (
-                <div className="w-9 h-9 rounded-xl bg-white/8 flex items-center justify-center shrink-0">
-                  {renderCategoryIcon(att.category)}
-                </div>
-              )}
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium truncate">{att.originalName}</p>
-                <p className="text-[11px] text-slate-400 tabular-nums">
-                  {formatBytes(att.sizeBytes)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onRemoveAttachment(att.id)}
-                className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                aria-label={`Remove ${att.originalName}`}
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
-
-          {uploading && (
-            <div
-              className={`flex items-center gap-2.5 px-4 py-2 rounded-2xl text-xs ${
-                isLight
-                  ? 'bg-white/85 border border-slate-200 text-slate-600'
-                  : 'bg-[#1C202E] border border-white/[0.08] text-slate-300'
-              }`}
-            >
-              <div className="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
-              <span className="tabular-nums">Processing {uploadProgress}%</span>
-            </div>
-          )}
         </div>
       )}
 
@@ -265,7 +419,7 @@ export const Composer: React.FC<ComposerProps> = ({
         }}
       />
 
-      {/* Compact Pill-Shaped Capsule Composer */}
+      {/* Compact Capsule Composer */}
       <div className="relative">
         {menuOpen && !isDictating && (
           <div
@@ -273,7 +427,7 @@ export const Composer: React.FC<ComposerProps> = ({
             className={`absolute bottom-full left-0 mb-2.5 w-64 rounded-2xl p-2 z-30 shadow-2xl ${
               isLight
                 ? 'bg-white/95 border border-slate-200 text-slate-800 backdrop-blur-2xl'
-                : 'bg-[#13161F]/95 border border-white/12 text-slate-100 backdrop-blur-2xl'
+                : 'bg-[#13161F]/95 border border-white/12 text-white backdrop-blur-2xl'
             }`}
           >
             <button
@@ -286,7 +440,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 isLight ? 'hover:bg-slate-100' : 'hover:bg-white/8'
               }`}
             >
-              <Paperclip className="w-4 h-4 text-blue-400 shrink-0" />
+              <Paperclip className="w-4 h-4 shrink-0" />
               <span>Upload files & archives</span>
             </button>
             <button
@@ -299,7 +453,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 isLight ? 'hover:bg-slate-100' : 'hover:bg-white/8'
               }`}
             >
-              <Camera className="w-4 h-4 text-sky-400 shrink-0" />
+              <Camera className="w-4 h-4 shrink-0" />
               <span>Photos & camera</span>
             </button>
             <button
@@ -312,7 +466,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 isLight ? 'hover:bg-slate-100' : 'hover:bg-white/8'
               }`}
             >
-              <ImageIcon className="w-4 h-4 text-indigo-400 shrink-0" />
+              <ImageIcon className="w-4 h-4 shrink-0" />
               <span>Generate image</span>
             </button>
           </div>
@@ -320,19 +474,37 @@ export const Composer: React.FC<ComposerProps> = ({
 
         <NovaGlassBar
           isLight={isLight}
-          borderRadius={isDictating ? 28 : 50}
+          borderRadius={hasAttachments || isDictating ? 28 : 50}
           className={`w-full transition-shadow ${
             isLight
               ? 'shadow-[0_6px_18px_rgba(15,23,42,0.07)]'
               : 'shadow-[0_10px_28px_rgba(0,0,0,0.34)]'
           }`}
         >
+          {/* Gemini-Style Horizontal Attachment Preview Strip (Inside Composer Top) */}
+          {hasAttachments && (
+            <div
+              className="flex items-center gap-2.5 overflow-x-auto nova-scroll px-3.5 pt-3 pb-1.5"
+              style={{ touchAction: 'pan-x pan-y' }}
+            >
+              {attachments.map((att) => (
+                <AttachmentPreviewCard
+                  key={att.localId}
+                  att={att}
+                  isLight={isLight}
+                  onRemove={onRemoveAttachment}
+                  onRetry={onRetryAttachment}
+                />
+              ))}
+            </div>
+          )}
+
           {/* Slim Live Dictation Telemetry Bar (No red mic icon; clean waveform + timer) */}
           {isDictating && (
             <div
-              className={`flex items-center justify-between gap-3 px-4 pt-2.5 pb-1 text-[11px] ${
-                isLight ? 'text-slate-600' : 'text-slate-300'
-              }`}
+              className={`flex items-center justify-between gap-3 px-4 ${
+                hasAttachments ? 'pt-1.5' : 'pt-2.5'
+              } pb-1 text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-300'}`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 {dictation.status === 'starting' || dictation.status === 'finalizing' ? (
@@ -475,13 +647,13 @@ export const Composer: React.FC<ComposerProps> = ({
                 >
                   <Square className="w-4 h-4 fill-current" />
                 </button>
-              ) : hasText || attachments.length > 0 ? (
+              ) : hasText || hasAttachments ? (
                 <>
                   <button
                     ref={micBtnRef}
                     type="button"
                     onClick={handleMicClick}
-                    disabled={disabled || uploading}
+                    disabled={disabled || hasUploading}
                     className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
                       isLight
                         ? 'text-slate-800 hover:text-slate-950 hover:bg-slate-900/6'
@@ -510,7 +682,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     ref={micBtnRef}
                     type="button"
                     onClick={handleMicClick}
-                    disabled={disabled || uploading}
+                    disabled={disabled || hasUploading}
                     className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
                       isLight
                         ? 'text-slate-800 hover:text-slate-950 hover:bg-slate-900/6'

@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileCode2,
   FileText,
   Film,
   FolderArchive,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { MarkdownMessage } from './MarkdownMessage';
+import { formatAttachmentBytes, getAttachmentExtensionLabel } from '../lib/attachmentUtils';
 import { apiFetch } from '../lib/authClient';
 import { speakTextWithBrowserTts, unlockVoiceOutputContext } from '../lib/voiceAudio';
 import type { MessageItem } from '../types';
@@ -188,26 +190,39 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   };
 
   const renderAttachmentPreview = (att: MessageItem['attachments'][number]) => {
+    const extLabel = getAttachmentExtensionLabel(att.originalName, att.mimeType);
+
     if (att.category === 'image') {
       return (
         <button
           key={att.id}
           type="button"
           onClick={() => setLightboxUrl(att.previewUrl || att.url)}
-          className="block rounded-2xl overflow-hidden bg-[#13161F] max-w-[260px] cursor-pointer hover:opacity-95 transition-opacity"
+          className={`block rounded-[12px] overflow-hidden max-w-[240px] border cursor-pointer hover:opacity-95 transition-opacity ${
+            isLight
+              ? 'bg-slate-100 border-slate-200/90'
+              : 'bg-[#13161F] border-white/[0.08]'
+          }`}
         >
           <img
             src={att.previewUrl || att.url}
             alt={att.originalName}
             referrerPolicy="no-referrer"
-            className="max-h-56 w-auto object-cover bg-black/30"
+            className="max-h-52 w-auto object-cover bg-black/30"
           />
         </button>
       );
     }
     if (att.category === 'video') {
       return (
-        <div key={att.id} className="rounded-2xl overflow-hidden bg-[#13161F] max-w-[300px]">
+        <div
+          key={att.id}
+          className={`rounded-[12px] overflow-hidden max-w-[300px] border ${
+            isLight
+              ? 'bg-white border-slate-200/90'
+              : 'bg-[#13161F] border-white/[0.08]'
+          }`}
+        >
           <video
             src={att.url}
             poster={att.previewUrl || undefined}
@@ -215,9 +230,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             playsInline
             className="w-full max-h-52 object-contain"
           />
-          <div className="px-3.5 py-2 text-xs text-slate-300 flex items-center gap-1.5">
+          <div
+            className={`px-3.5 py-2 text-xs flex items-center gap-2 ${
+              isLight ? 'text-slate-700' : 'text-slate-300'
+            }`}
+          >
             <Film className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span className="truncate">{att.originalName}</span>
+            <span className="text-[10px] uppercase text-slate-400 shrink-0">{extLabel}</span>
           </div>
         </div>
       );
@@ -226,35 +246,75 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       return (
         <div
           key={att.id}
-          className={`rounded-2xl px-4 py-2.5 max-w-[290px] ${
-            isLight ? 'bg-slate-200/80 text-slate-800' : 'bg-[#1C202E] text-slate-200'
+          className={`rounded-[12px] px-3.5 py-2.5 max-w-[290px] border ${
+            isLight
+              ? 'bg-white/90 border-slate-200/90 text-slate-800'
+              : 'bg-[#1C202E] border-white/[0.08] text-slate-200'
           }`}
         >
-          <p className={`text-xs truncate mb-1.5 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-            {att.originalName}
-          </p>
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <p className={`text-xs font-medium truncate ${isLight ? 'text-slate-700' : 'text-slate-200'}`}>
+              {att.originalName}
+            </p>
+            <span className="text-[10px] font-medium uppercase text-slate-400 shrink-0">
+              {extLabel}
+            </span>
+          </div>
           <audio src={att.url} controls className="w-full h-8" />
         </div>
       );
     }
+
+    const iconBoxClass =
+      att.category === 'archive'
+        ? isLight
+          ? 'bg-amber-100'
+          : 'bg-amber-500/15'
+        : att.category === 'code'
+          ? isLight
+            ? 'bg-cyan-100'
+            : 'bg-cyan-500/15'
+          : isLight
+            ? 'bg-blue-50'
+            : 'bg-blue-500/15';
+
     return (
       <a
         key={att.id}
         href={att.url}
         target="_blank"
         rel="noopener noreferrer"
-        className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs transition-colors ${
+        className={`inline-flex items-center gap-2.5 px-3 py-2 rounded-[12px] border max-w-[240px] transition-colors ${
           isLight
-            ? 'bg-slate-200/80 text-slate-700 hover:bg-slate-200'
-            : 'bg-[#1C202E] text-slate-200 hover:bg-[#24293B]'
+            ? 'bg-white/90 border-slate-200/90 text-slate-800 hover:bg-slate-100'
+            : 'bg-[#1C202E] border-white/[0.08] text-slate-100 hover:bg-[#24293B]'
         }`}
       >
-        {att.category === 'archive' ? (
-          <FolderArchive className="w-4 h-4 text-amber-400 shrink-0" />
-        ) : (
-          <FileText className="w-4 h-4 text-blue-400 shrink-0" />
-        )}
-        <span className="truncate max-w-[200px]">{att.originalName}</span>
+        <div className={`w-8 h-8 rounded-lg shrink-0 flex items-center justify-center ${iconBoxClass}`}>
+          {att.category === 'archive' ? (
+            <FolderArchive className="w-4 h-4 text-amber-400 shrink-0" />
+          ) : att.category === 'code' ? (
+            <FileCode2 className="w-4 h-4 text-cyan-400 shrink-0" />
+          ) : (
+            <FileText className="w-4 h-4 text-blue-400 shrink-0" />
+          )}
+        </div>
+        <div className="min-w-0 flex-1 text-left">
+          <p className="text-xs font-medium truncate leading-tight">{att.originalName}</p>
+          <p
+            className={`mt-0.5 text-[10px] font-medium tracking-wide truncate ${
+              isLight ? 'text-slate-500' : 'text-slate-400'
+            }`}
+          >
+            <span className="uppercase">{extLabel}</span>
+            {att.sizeBytes > 0 && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span className="tabular-nums">{formatAttachmentBytes(att.sizeBytes)}</span>
+              </>
+            )}
+          </p>
+        </div>
       </a>
     );
   };

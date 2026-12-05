@@ -154,10 +154,10 @@ export const NovaGlassBar: React.FC<NovaGlassBarProps> = ({
   if (reducedMotion) {
     return (
       <div
-        className={`rounded-[50px] ${
+        className={`${
           isLight ? 'liquid-glass' : 'bg-[#1C202E]/92 border border-white/[0.12] backdrop-blur-xl'
         } ${className}`}
-        style={{ touchAction: 'pan-y' }}
+        style={{ borderRadius, touchAction: 'pan-y' }}
       >
         {children}
       </div>

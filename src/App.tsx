@@ -49,9 +49,11 @@ import {
   type ConnectionSnapshot,
 } from './lib/connectionManager';
 import { unlockVoiceOutputContext } from './lib/voiceAudio';
+import { inferAttachmentCategory } from './lib/attachmentUtils';
 import type {
   ActiveView,
   AuthUser,
+  ComposerAttachmentItem,
   ConversationItem,
   GroundingSource,
   MemoryItem,
@@ -165,9 +167,7 @@ export default function App() {
     ? `nova_draft_att_${authUser.id}_${activeConversationId || 'new'}`
     : null;
   const [composerText, setComposerText] = useState('');
-  const [pendingAttachments, setPendingAttachments] = useState<UploadedAttachment[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [pendingAttachments, setPendingAttachments] = useState<ComposerAttachmentItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
 
   const [isStreaming, setIsStreaming] = useState(false);
@@ -176,11 +176,44 @@ export default function App() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
   const pendingSendIdsRef = useRef<Map<string, { clientConversationId: string; clientMessageId: string }>>(new Map());
+  const activeUploadsRef = useRef<Map<string, XMLHttpRequest>>(new Map());
+  const retryFilesRef = useRef<Map<string, File>>(new Map());
+  const objectUrlsRef = useRef<Set<string>>(new Set());
   const bootReconnRef = useRef<ReconnectionManager | null>(null);
   const bgReconnRef = useRef<ReconnectionManager | null>(null);
 
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [createInitialPrompt, setCreateInitialPrompt] = useState('');
+
+  const revokeLocalPreviewUrl = useCallback((url?: string | null) => {
+    if (!url) return;
+    if (objectUrlsRef.current.has(url)) {
+      URL.revokeObjectURL(url);
+      objectUrlsRef.current.delete(url);
+    }
+  }, []);
+
+  const clearPendingUploadResources = useCallback(() => {
+    activeUploadsRef.current.forEach((xhr) => {
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    });
+    activeUploadsRef.current.clear();
+    retryFilesRef.current.clear();
+    objectUrlsRef.current.forEach((url) => {
+      URL.revokeObjectURL(url);
+    });
+    objectUrlsRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPendingUploadResources();
+    };
+  }, [clearPendingUploadResources]);
 
   // Restore user-scoped draft when switching user or conversation
   useEffect(() => {
@@ -192,7 +225,22 @@ export default function App() {
       }
       const savedAtts = sessionStorage.getItem(draftAttKey);
       if (savedAtts !== null) {
-        setPendingAttachments(JSON.parse(savedAtts) as UploadedAttachment[]);
+        const parsed = JSON.parse(savedAtts) as UploadedAttachment[];
+        if (Array.isArray(parsed)) {
+          setPendingAttachments(
+            parsed.map((att) => ({
+              localId: att.id,
+              name: att.originalName,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+              category: att.category,
+              localPreviewUrl: null,
+              status: 'ready',
+              progress: 100,
+              uploaded: att,
+            }))
+          );
+        }
       }
     } catch {
       // Ignore storage errors
@@ -216,8 +264,11 @@ export default function App() {
   useEffect(() => {
     if (!draftAttKey) return;
     try {
-      if (pendingAttachments.length > 0) {
-        sessionStorage.setItem(draftAttKey, JSON.stringify(pendingAttachments));
+      const readyUploaded = pendingAttachments
+        .filter((a) => a.status === 'ready' && a.uploaded)
+        .map((a) => a.uploaded!);
+      if (readyUploaded.length > 0) {
+        sessionStorage.setItem(draftAttKey, JSON.stringify(readyUploaded));
       } else {
         sessionStorage.removeItem(draftAttKey);
       }
@@ -226,34 +277,38 @@ export default function App() {
     }
   }, [draftAttKey, pendingAttachments]);
 
-  const resetWorkspaceState = useCallback((previousUserId?: string | null) => {
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    bgReconnRef.current?.stop();
-    pendingSendIdsRef.current.clear();
-    setConversations([]);
-    setMessages([]);
-    setMemories([]);
-    setProjects([]);
-    setActiveConversationId(null);
-    setActiveProjectId(null);
-    setPendingAttachments([]);
-    setComposerText('');
-    setSearchQuery('');
-    setCreateInitialPrompt('');
-    setErrorBanner(null);
-    setStreamingText('');
-    setIsStreaming(false);
-    setSettings(DEFAULT_SETTINGS);
-    setActiveView('chat');
-    setVoiceOpen(false);
-    setMobileMenuOpen(false);
-    setMobileAccountOpen(false);
-    clearUserScopedStorage(previousUserId);
-    if (typeof window !== 'undefined' && window.location.hash) {
-      window.history.replaceState(null, '', window.location.pathname);
-    }
-  }, []);
+  const resetWorkspaceState = useCallback(
+    (previousUserId?: string | null) => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      bgReconnRef.current?.stop();
+      pendingSendIdsRef.current.clear();
+      clearPendingUploadResources();
+      setConversations([]);
+      setMessages([]);
+      setMemories([]);
+      setProjects([]);
+      setActiveConversationId(null);
+      setActiveProjectId(null);
+      setPendingAttachments([]);
+      setComposerText('');
+      setSearchQuery('');
+      setCreateInitialPrompt('');
+      setErrorBanner(null);
+      setStreamingText('');
+      setIsStreaming(false);
+      setSettings(DEFAULT_SETTINGS);
+      setActiveView('chat');
+      setVoiceOpen(false);
+      setMobileMenuOpen(false);
+      setMobileAccountOpen(false);
+      clearUserScopedStorage(previousUserId);
+      if (typeof window !== 'undefined' && window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+    },
+    [clearPendingUploadResources]
+  );
 
   const applyAuthenticatedUser = useCallback(
     (nextUser: AuthUser) => {
@@ -694,74 +749,211 @@ export default function App() {
     }
   }, [authUser, activeConversationId, loadConversationMessages]);
 
+  const uploadSingleAttachment = useCallback(
+    async (localId: string, file: File) => {
+      const targetUserId = activeUserIdRef.current;
+      if (!targetUserId) return;
+
+      const uploadWithToken = (token: string | null) =>
+        new Promise<{
+          status: number;
+          aborted?: boolean;
+          files?: UploadedAttachment[];
+          error?: string;
+        }>((resolve, reject) => {
+          const formData = new FormData();
+          formData.append('files', file);
+
+          const xhr = new XMLHttpRequest();
+          activeUploadsRef.current.set(localId, xhr);
+          xhr.open('POST', '/api/files/upload');
+          xhr.withCredentials = true;
+          const headers = getNovaRequestHeaders();
+          headers.forEach((val, key) => xhr.setRequestHeader(key, val));
+          if (token) {
+            xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+          }
+
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable) {
+              const pct = Math.min(99, Math.max(1, Math.round((e.loaded / e.total) * 100)));
+              setPendingAttachments((prev) =>
+                prev.map((item) => (item.localId === localId ? { ...item, progress: pct } : item))
+              );
+            }
+          };
+
+          xhr.onabort = () => {
+            if (activeUploadsRef.current.get(localId) === xhr) {
+              activeUploadsRef.current.delete(localId);
+            }
+            resolve({ status: 0, aborted: true });
+          };
+
+          xhr.onload = () => {
+            if (activeUploadsRef.current.get(localId) === xhr) {
+              activeUploadsRef.current.delete(localId);
+            }
+            try {
+              const parsed = JSON.parse(xhr.responseText || '{}') as {
+                files?: UploadedAttachment[];
+                error?: string;
+              };
+              resolve({ status: xhr.status, files: parsed.files, error: parsed.error });
+            } catch {
+              resolve({ status: xhr.status, error: 'Invalid upload response.' });
+            }
+          };
+
+          xhr.onerror = () => {
+            if (activeUploadsRef.current.get(localId) === xhr) {
+              activeUploadsRef.current.delete(localId);
+            }
+            reject(new Error('Network error during upload.'));
+          };
+
+          xhr.send(formData);
+        });
+
+      try {
+        const freshToken = await ensureFreshAccessToken();
+        if (activeUserIdRef.current !== targetUserId) return;
+        let result = await uploadWithToken(freshToken);
+        if (result.aborted) return;
+
+        if (result.status === 401) {
+          const refreshed = await refreshSessionSingleFlight();
+          if (refreshed.ok) {
+            result = await uploadWithToken(refreshed.session.token);
+            if (result.aborted) return;
+          } else if (refreshed.fatal) {
+            clearAuthState();
+            throw new Error('Session expired. Please sign in again.');
+          }
+        }
+
+        if (activeUserIdRef.current !== targetUserId) return;
+
+        const uploadedRecord = result.files?.[0];
+        if (result.status >= 200 && result.status < 300 && uploadedRecord) {
+          retryFilesRef.current.delete(localId);
+          setPendingAttachments((prev) =>
+            prev.map((item) =>
+              item.localId === localId
+                ? {
+                    ...item,
+                    name: uploadedRecord.originalName,
+                    mimeType: uploadedRecord.mimeType,
+                    sizeBytes: uploadedRecord.sizeBytes,
+                    category: uploadedRecord.category,
+                    status: 'ready',
+                    progress: 100,
+                    error: undefined,
+                    uploaded: uploadedRecord,
+                  }
+                : item
+            )
+          );
+        } else {
+          throw new Error(result.error || 'Upload failed.');
+        }
+      } catch (err) {
+        if (activeUserIdRef.current !== targetUserId) return;
+        const message = err instanceof Error ? err.message : 'Upload failed.';
+        setPendingAttachments((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? {
+                  ...item,
+                  status: 'error',
+                  progress: 0,
+                  error: message,
+                }
+              : item
+          )
+        );
+      }
+    },
+    [clearAuthState]
+  );
+
   const handleUploadFiles = async (fileList: FileList | File[]) => {
     if (!authUser) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
-    setUploading(true);
-    setUploadProgress(0);
     setErrorBanner(null);
 
-    const uploadWithToken = (token: string | null) =>
-      new Promise<{ status: number; files?: UploadedAttachment[]; error?: string }>((resolve, reject) => {
-        const formData = new FormData();
-        for (const f of files) {
-          formData.append('files', f);
-        }
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/files/upload');
-        xhr.withCredentials = true;
-        const headers = getNovaRequestHeaders();
-        headers.forEach((val, key) => xhr.setRequestHeader(key, val));
-        if (token) {
-          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        }
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            setUploadProgress(Math.round((e.loaded / e.total) * 100));
-          }
-        };
-        xhr.onload = () => {
-          try {
-            const parsed = JSON.parse(xhr.responseText || '{}') as {
-              files?: UploadedAttachment[];
-              error?: string;
-            };
-            resolve({ status: xhr.status, files: parsed.files, error: parsed.error });
-          } catch {
-            resolve({ status: xhr.status, error: 'Invalid upload server response.' });
-          }
-        };
-        xhr.onerror = () => reject(new Error('Network error while uploading files.'));
-        xhr.send(formData);
-      });
-
-    try {
-      const freshToken = await ensureFreshAccessToken();
-      let result = await uploadWithToken(freshToken);
-      if (result.status === 401) {
-        const refreshed = await refreshSessionSingleFlight();
-        if (refreshed.ok) {
-          result = await uploadWithToken(refreshed.session.token);
-        } else if (refreshed.fatal) {
-          clearAuthState();
-          throw new Error('Session expired. Please sign in again.');
-        }
+    const newEntries = files.map((file) => {
+      const localId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+      const category = inferAttachmentCategory(file.name, file.type);
+      let localPreviewUrl: string | null = null;
+      if (category === 'image') {
+        localPreviewUrl = URL.createObjectURL(file);
+        objectUrlsRef.current.add(localPreviewUrl);
       }
+      retryFilesRef.current.set(localId, file);
 
-      if (result.status >= 200 && result.status < 300 && result.files) {
-        setPendingAttachments((prev) => [...prev, ...result.files!]);
-      } else {
-        throw new Error(result.error || 'File upload failed.');
-      }
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'File upload failed.');
-    } finally {
-      setUploading(false);
-      setUploadProgress(0);
-    }
+      const item: ComposerAttachmentItem = {
+        localId,
+        name: file.name || 'Untitled file',
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        category,
+        localPreviewUrl,
+        status: 'uploading',
+        progress: 0,
+      };
+      return { item, file };
+    });
+
+    setPendingAttachments((prev) => [...prev, ...newEntries.map((entry) => entry.item)]);
+    await Promise.all(
+      newEntries.map(({ item, file }) => uploadSingleAttachment(item.localId, file))
+    );
   };
+
+  const handleRemoveAttachment = useCallback(
+    (localId: string) => {
+      const activeXhr = activeUploadsRef.current.get(localId);
+      if (activeXhr) {
+        activeUploadsRef.current.delete(localId);
+        try {
+          activeXhr.abort();
+        } catch {
+          // Ignore abort errors
+        }
+      }
+      retryFilesRef.current.delete(localId);
+      setPendingAttachments((prev) => {
+        const target = prev.find((a) => a.localId === localId);
+        if (target?.localPreviewUrl) {
+          revokeLocalPreviewUrl(target.localPreviewUrl);
+        }
+        return prev.filter((a) => a.localId !== localId);
+      });
+    },
+    [revokeLocalPreviewUrl]
+  );
+
+  const handleRetryAttachment = useCallback(
+    (localId: string) => {
+      const file = retryFilesRef.current.get(localId);
+      if (!file) return;
+      setPendingAttachments((prev) =>
+        prev.map((item) =>
+          item.localId === localId
+            ? { ...item, status: 'uploading', progress: 0, error: undefined }
+            : item
+        )
+      );
+      void uploadSingleAttachment(localId, file);
+    },
+    [uploadSingleAttachment]
+  );
 
   const streamRequest = async (payload: {
     conversationId?: string | null;
@@ -968,8 +1160,11 @@ export default function App() {
 
   const handleSend = async () => {
     const text = composerText.trim();
-    const attIds = pendingAttachments.map((a) => a.id);
-    if (!text && attIds.length === 0) return;
+    const hasUploading = pendingAttachments.some((a) => a.status === 'uploading');
+    const readyItems = pendingAttachments.filter((a) => a.status === 'ready' && a.uploaded);
+    const readyAttachments = readyItems.map((a) => a.uploaded!);
+    const attIds = readyAttachments.map((a) => a.id);
+    if (hasUploading || (!text && attIds.length === 0)) return;
 
     const optimisticId = `optimistic-${Date.now()}`;
     const clientConversationId = activeConversationId || crypto.randomUUID();
@@ -981,7 +1176,7 @@ export default function App() {
       conversationId: clientConversationId,
       role: 'user',
       content: text || 'Analyze the attached file(s).',
-      attachments: pendingAttachments,
+      attachments: readyAttachments,
       providerId: null,
       modelId: null,
       grounding: [],
@@ -989,9 +1184,17 @@ export default function App() {
       createdAt: Date.now(),
     };
 
+    const sentIds = new Set(readyItems.map((item) => item.localId));
+    readyItems.forEach((item) => {
+      retryFilesRef.current.delete(item.localId);
+      if (item.localPreviewUrl) {
+        revokeLocalPreviewUrl(item.localPreviewUrl);
+      }
+    });
+
     setMessages((prev) => [...prev, optimisticUser]);
     setComposerText('');
-    setPendingAttachments([]);
+    setPendingAttachments((prev) => prev.filter((item) => !sentIds.has(item.localId)));
     setActiveView('chat');
 
     await streamRequest({
@@ -1558,11 +1761,8 @@ export default function App() {
             onChange={setComposerText}
             attachments={pendingAttachments}
             onUploadFiles={handleUploadFiles}
-            onRemoveAttachment={(id) =>
-              setPendingAttachments((prev) => prev.filter((a) => a.id !== id))
-            }
-            uploading={uploading}
-            uploadProgress={uploadProgress}
+            onRemoveAttachment={handleRemoveAttachment}
+            onRetryAttachment={handleRetryAttachment}
             isStreaming={isStreaming}
             onSend={handleSend}
             onStop={handleStop}
