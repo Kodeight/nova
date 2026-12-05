@@ -40,6 +40,7 @@ import {
   deleteUserAccount,
   getAttachment,
   getConversation,
+  getDatabaseHealth,
   getMessage,
   getProject,
   getSettings,
@@ -102,12 +103,14 @@ app.set('trust proxy', 1);
 app.use(express.json({ limit: '10mb' }));
 
 // Health check
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const dbHealth = await getDatabaseHealth();
   res.status(200).json({
     status: 'ok',
     service: 'nova-api',
     ok: true,
+    database: dbHealth,
     timestamp: Date.now(),
   });
 });

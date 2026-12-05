@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { loadStoreFromMongo, persistStoreToMongo, getMongoDb } from './mongoAtlas.ts';
 
 function resolveWritableDataDir(): string {
   const candidates = [
@@ -284,7 +285,6 @@ function loadJsonDb(): NovaJsonSchema {
           : {},
     };
   } catch (err) {
-    // Preserve corrupted file as backup rather than destroying user sessions/history silently
     const backupPath = `${JSON_DB_PATH}.corrupt.${Date.now()}.bak`;
     try {
       fs.copyFileSync(JSON_DB_PATH, backupPath);
@@ -302,6 +302,33 @@ function persistJsonDb(data: NovaJsonSchema): void {
 }
 
 const store: NovaJsonSchema = loadJsonDb();
+
+// Synchronize from MongoDB Atlas on startup if MONGODB_URI is provided
+if (process.env.MONGODB_URI?.trim()) {
+  loadStoreFromMongo()
+    .then((mongoData) => {
+      if (mongoData && (mongoData.users?.length > 0 || mongoData.conversations?.length > 0)) {
+        if (mongoData.signingSecret) store.signingSecret = mongoData.signingSecret;
+        if (mongoData.users?.length) store.users = mongoData.users;
+        if (mongoData.sessions?.length) store.sessions = mongoData.sessions;
+        if (mongoData.projects?.length) store.projects = mongoData.projects;
+        if (mongoData.conversations?.length) store.conversations = mongoData.conversations;
+        if (mongoData.messages?.length) store.messages = mongoData.messages;
+        if (mongoData.memories?.length) store.memories = mongoData.memories;
+        if (mongoData.attachments?.length) store.attachments = mongoData.attachments;
+        if (Object.keys(mongoData.settingsByUser || {}).length) {
+          store.settingsByUser = { ...store.settingsByUser, ...mongoData.settingsByUser };
+        }
+        rebuildIndexes();
+      } else {
+        // If MongoDB is empty, seed it with initial local store data
+        void persistStoreToMongo(store);
+      }
+    })
+    .catch((err) => {
+      console.error('Initial MongoDB load skipped or failed:', err);
+    });
+}
 
 // Explicit per-userId and ID indexes for O(1) lookup and strict tenant isolation
 const usersByIdIdx = new Map<string, UserRecord>();
@@ -356,6 +383,11 @@ rebuildIndexes();
 function saveStore(): void {
   rebuildIndexes();
   persistJsonDb(store);
+  if (process.env.MONGODB_URI?.trim()) {
+    persistStoreToMongo(store).catch((err) => {
+      console.error('Background MongoDB persistence failed:', err);
+    });
+  }
 }
 
 export function getOrCreateSigningSecret(): string {
@@ -365,6 +397,19 @@ export function getOrCreateSigningSecret(): string {
   store.signingSecret = crypto.randomBytes(32).toString('hex');
   saveStore();
   return store.signingSecret;
+}
+
+export async function getDatabaseHealth(): Promise<{ status: string; connected: boolean; driver: string }> {
+  const uri = process.env.MONGODB_URI?.trim();
+  if (!uri) {
+    return { status: 'local_json_active', connected: false, driver: 'file' };
+  }
+  const db = await getMongoDb();
+  return {
+    status: db ? 'mongodb_atlas_connected' : 'mongodb_uri_unreachable',
+    connected: Boolean(db),
+    driver: 'mongodb',
+  };
 }
 
 // Clean up legacy SQLite files if present so JSON DB is single source of truth
