@@ -12,7 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { apiFetch } from '../lib/authClient';
+import { apiFetch, saveRememberedLogin } from '../lib/authClient';
 import type { AuthUser, NovaSettings, SettingsSection } from '../types';
 
 interface StoredFileSummary {
@@ -170,6 +170,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleToggleRememberMe = async () => {
+    const nextRemember = !user.rememberMe;
+    saveRememberedLogin(user.email, nextRemember);
+    try {
+      const res = await apiFetch('/api/auth/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rememberMe: nextRemember }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { user?: AuthUser };
+        if (data.user) {
+          onUserUpdated(data.user);
+        }
+      }
+    } catch {
+      // Non-critical if offline
+    }
+  };
+
   const handleDeleteAccount = async () => {
     if (deletingAccount) return;
     setDeletingAccount(true);
@@ -311,7 +331,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   {new Date(user.createdAt).toLocaleDateString()}
                 </p>
               </div>
+
+              {user.lastLoginAt && (
+                <div className="pt-1">
+                  <label className={`block text-xs mb-1 ${mutedText}`}>Last sign-in</label>
+                  <p className="text-sm tabular-nums">
+                    {new Date(user.lastLoginAt).toLocaleString()}
+                  </p>
+                </div>
+              )}
             </form>
+          </div>
+
+          {/* Remember Login Details */}
+          <div className="py-4 flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium">Remember login details</p>
+              <p className={`text-xs mt-0.5 ${mutedText}`}>
+                Pre-fill your email on the sign-in screen on this device.
+              </p>
+            </div>
+            {renderToggle(
+              Boolean(user.rememberMe),
+              handleToggleRememberMe,
+              'Remember login details'
+            )}
           </div>
 
           {/* Account Management */}

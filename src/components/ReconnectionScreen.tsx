@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ConnectionSnapshot } from '../lib/connectionManager';
+import { AmbientBackdrop } from './AmbientBackdrop';
 
 interface ReconnectionScreenProps {
   connection: ConnectionSnapshot;
@@ -40,15 +41,7 @@ export const ReconnectionScreen: React.FC<ReconnectionScreenProps> = ({
         isLight ? 'nova-atmosphere-light text-slate-900' : 'nova-atmosphere-dark text-white'
       }`}
     >
-      {!isLight && (
-        <>
-          <div
-            aria-hidden="true"
-            className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(30,58,138,0.28)_0%,rgba(37,99,235,0.16)_30%,rgba(30,64,175,0.06)_60%,transparent_85%)] blur-3xl"
-          />
-          <div aria-hidden="true" className="nova-grain fixed inset-0" />
-        </>
-      )}
+      <AmbientBackdrop variant={isLight ? 'light' : 'dark'} />
 
       <div className="relative z-10 w-full max-w-sm text-center flex flex-col items-center">
         <h1 className="font-display text-2xl sm:text-[1.75rem] font-semibold tracking-tight text-balance">
@@ -65,11 +58,7 @@ export const ReconnectionScreen: React.FC<ReconnectionScreenProps> = ({
           type="button"
           onClick={onRetry}
           disabled={isRetrying}
-          className={`mt-7 min-h-[44px] px-6 rounded-xl text-sm font-medium transition-all cursor-pointer active:scale-[0.98] disabled:opacity-65 disabled:pointer-events-none nova-focus-ring ${
-            isLight
-              ? 'bg-slate-950 text-white hover:bg-slate-800'
-              : 'bg-white text-slate-950 hover:bg-slate-100'
-          }`}
+          className="mt-7 min-h-[44px] px-6 rounded-xl text-sm font-medium transition-all cursor-pointer active:scale-[0.98] disabled:opacity-65 disabled:pointer-events-none nova-focus-ring bg-blue-600 hover:bg-blue-500 active:bg-blue-700 text-white shadow-lg shadow-blue-600/30"
         >
           {isRetrying ? 'Retrying…' : 'Retry connection'}
         </button>

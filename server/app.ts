@@ -52,7 +52,7 @@ import {
   updateMemory,
   updateProject,
   updateSettings,
-  updateUserName,
+  updateUserProfile,
   type MessageAttachmentRef,
 } from './db.ts';
 import {
@@ -113,12 +113,13 @@ app.get('/api/health', (_req, res) => {
 
 // Auth endpoints (persistent HttpOnly refresh cookie + short-lived access token)
 app.post('/api/auth/signup', (req, res) => {
-  const { name, email, password } = req.body ?? {};
+  const { name, email, password, rememberMe } = req.body ?? {};
   try {
     const result = registerUserAccount(req, res, {
       name: String(name ?? ''),
       email: String(email ?? ''),
       password: String(password ?? ''),
+      rememberMe: typeof rememberMe === 'boolean' ? rememberMe : true,
     });
     res.status(201).json(result);
   } catch (err) {
@@ -127,11 +128,12 @@ app.post('/api/auth/signup', (req, res) => {
 });
 
 app.post('/api/auth/signin', (req, res) => {
-  const { email, password } = req.body ?? {};
+  const { email, password, rememberMe } = req.body ?? {};
   try {
     const result = authenticateUserAccount(req, res, {
       email: String(email ?? ''),
       password: String(password ?? ''),
+      rememberMe: typeof rememberMe === 'boolean' ? rememberMe : undefined,
     });
     res.json(result);
   } catch (err) {
@@ -206,12 +208,19 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 app.patch('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-  const { name } = req.body ?? {};
-  if (typeof name !== 'string' || !name.trim()) {
-    res.status(400).json({ error: 'Name is required.' });
+  const { name, rememberMe } = req.body ?? {};
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+    res.status(400).json({ error: 'Name must be a non-empty string.' });
     return;
   }
-  const updated = updateUserName(req.user!.id, name);
+  if (name === undefined && typeof rememberMe !== 'boolean') {
+    res.status(400).json({ error: 'No valid account fields provided.' });
+    return;
+  }
+  const updated = updateUserProfile(req.user!.id, {
+    name: typeof name === 'string' ? name : undefined,
+    rememberMe: typeof rememberMe === 'boolean' ? rememberMe : undefined,
+  });
   if (!updated) {
     res.status(404).json({ error: 'Account not found.' });
     return;
@@ -287,7 +296,14 @@ app.post('/api/projects', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 app.patch('/api/projects/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const updated = updateProject(req.params.id, req.user!.id, req.body ?? {});
+  const { name, description, techStack, architectureNotes, constraints } = req.body ?? {};
+  const updated = updateProject(req.params.id, req.user!.id, {
+    name: typeof name === 'string' ? name : undefined,
+    description: typeof description === 'string' ? description : undefined,
+    techStack: typeof techStack === 'string' ? techStack : undefined,
+    architectureNotes: typeof architectureNotes === 'string' ? architectureNotes : undefined,
+    constraints: typeof constraints === 'string' ? constraints : undefined,
+  });
   if (!updated) {
     res.status(404).json({ error: 'Project not found.' });
     return;
@@ -311,8 +327,17 @@ app.get('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 app.post('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
   const { title, projectId, modelPreference } = req.body ?? {};
-  const conv = createConversation(req.user!.id, { title, projectId, modelPreference });
+  const safeProjectId =
+    typeof projectId === 'string' && projectId && getProject(projectId, userId)
+      ? projectId
+      : null;
+  const conv = createConversation(userId, {
+    title: typeof title === 'string' ? title : undefined,
+    projectId: safeProjectId,
+    modelPreference: typeof modelPreference === 'string' ? modelPreference : undefined,
+  });
   res.status(201).json(conv);
 });
 
@@ -358,7 +383,21 @@ app.get('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) 
 });
 
 app.patch('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const updated = updateConversation(req.params.id, req.user!.id, req.body ?? {});
+  const userId = req.user!.id;
+  const { title, projectId, modelPreference } = req.body ?? {};
+  const safeProjectId =
+    projectId === null
+      ? null
+      : typeof projectId === 'string' && projectId
+        ? getProject(projectId, userId)
+          ? projectId
+          : null
+        : undefined;
+  const updated = updateConversation(req.params.id, userId, {
+    title: typeof title === 'string' ? title : undefined,
+    projectId: safeProjectId,
+    modelPreference: typeof modelPreference === 'string' ? modelPreference : undefined,
+  });
   if (!updated) {
     res.status(404).json({ error: 'Conversation not found.' });
     return;
@@ -397,6 +436,7 @@ app.get('/api/memories', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 app.post('/api/memories', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
   const { category, projectId, content } = req.body ?? {};
   if (!content || typeof content !== 'string' || !content.trim()) {
     res.status(400).json({ error: 'Memory content is required.' });
@@ -405,10 +445,14 @@ app.post('/api/memories', requireAuth, async (req: AuthenticatedRequest, res) =>
   const validCat = ['preference', 'personal', 'project', 'decision', 'fact'].includes(category)
     ? category
     : 'fact';
+  const safeProjectId =
+    typeof projectId === 'string' && projectId && getProject(projectId, userId)
+      ? projectId
+      : null;
   const embedding = await embedText(content.trim());
-  const created = createMemory(req.user!.id, {
+  const created = createMemory(userId, {
     category: validCat,
-    projectId: projectId || null,
+    projectId: safeProjectId,
     content,
     embedding,
   });
@@ -416,7 +460,24 @@ app.post('/api/memories', requireAuth, async (req: AuthenticatedRequest, res) =>
 });
 
 app.patch('/api/memories/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const updated = updateMemory(req.params.id, req.user!.id, req.body ?? {});
+  const userId = req.user!.id;
+  const { category, content, projectId } = req.body ?? {};
+  const validCat = ['preference', 'personal', 'project', 'decision', 'fact'].includes(category)
+    ? category
+    : undefined;
+  const safeProjectId =
+    projectId === null
+      ? null
+      : typeof projectId === 'string' && projectId
+        ? getProject(projectId, userId)
+          ? projectId
+          : null
+        : undefined;
+  const updated = updateMemory(req.params.id, userId, {
+    category: validCat,
+    content: typeof content === 'string' && content.trim() ? content : undefined,
+    projectId: safeProjectId,
+  });
   if (!updated) {
     res.status(404).json({ error: 'Memory not found.' });
     return;
@@ -497,16 +558,21 @@ app.post('/api/files/upload', requireAuth, upload.array('files', 12), async (req
 });
 
 app.get('/api/files/:id', (req, res) => {
+  // Verify caller presents authentication credentials before checking record existence
+  const bearerUser = verifyBearerToken(extractBearerToken(req));
+  const cookieAuth = verifyRefreshCookieReadOnly(req);
+  const ft = typeof req.query.ft === 'string' ? req.query.ft : '';
+  if (!bearerUser && !cookieAuth && !ft) {
+    res.status(401).json({ error: 'Unauthorized file access.' });
+    return;
+  }
+
   const rec = getAttachment(req.params.id);
   if (!rec) {
     res.status(404).json({ error: 'File not found.' });
     return;
   }
 
-  // Enforce ownership via Bearer token, signed file token, OR persistent HttpOnly session cookie
-  const bearerUser = verifyBearerToken(extractBearerToken(req));
-  const cookieAuth = verifyRefreshCookieReadOnly(req);
-  const ft = typeof req.query.ft === 'string' ? req.query.ft : '';
   const authorizedByBearer = bearerUser?.id === rec.userId;
   const authorizedByCookie = cookieAuth?.user.id === rec.userId;
   const authorizedBySignedToken = verifyFileAccessToken(rec.id, rec.userId, ft);
@@ -845,10 +911,14 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
         typeof clientConversationId === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(clientConversationId)
           ? clientConversationId
           : undefined;
+      const safeProjectId =
+        typeof projectId === 'string' && projectId && getProject(projectId, userId)
+          ? projectId
+          : null;
       conversation = createConversation(userId, {
         id: safeClientConvId,
         title: 'New conversation',
-        projectId: projectId || null,
+        projectId: safeProjectId,
         modelPreference: preferredProviderId || settings.primaryProvider || 'auto',
       });
     }

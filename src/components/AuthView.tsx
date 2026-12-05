@@ -1,19 +1,53 @@
-import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Check, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { getRememberedLogin, saveRememberedLogin } from '../lib/authClient';
 import type { AuthUser } from '../types';
+import { AmbientBackdrop } from './AmbientBackdrop';
 
 interface AuthViewProps {
   onAuthenticated: (payload: { user: AuthUser; token: string; expiresAt: number }) => void;
 }
 
+interface PasswordCredentialConstructor {
+  new (data: { id: string; password: string; name?: string }): Credential;
+}
+
 export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
+  const initialRemembered = getRememberedLogin();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialRemembered.email);
   const [password, setPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(initialRemembered.rememberMe);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Silent browser Credential Management lookup (never blocks or shows intrusive UI)
+  useEffect(() => {
+    if (mode !== 'signin' || !rememberMe) return;
+    if (typeof navigator === 'undefined' || !navigator.credentials?.get) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const cred = (await navigator.credentials.get({
+          password: true,
+          mediation: 'silent',
+        } as CredentialRequestOptions)) as (Credential & { password?: string }) | null;
+        if (!cancelled && cred && cred.id) {
+          setEmail((prev) => prev || cred.id);
+          if (cred.password) {
+            setPassword((prev) => prev || cred.password!);
+          }
+        }
+      } catch {
+        // Ignore if browser does not support PasswordCredential or silent mediation
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, rememberMe]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -22,11 +56,12 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
     setLoading(true);
 
     try {
+      const cleanEmail = email.trim();
       const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/signin';
       const body =
         mode === 'signup'
-          ? { name: name.trim(), email: email.trim(), password }
-          : { email: email.trim(), password };
+          ? { name: name.trim(), email: cleanEmail, password, rememberMe }
+          : { email: cleanEmail, password, rememberMe };
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -49,10 +84,30 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
         throw new Error(data.error || 'Authentication failed.');
       }
 
+      saveRememberedLogin(data.user.email, rememberMe);
+
+      // Offer native browser password-manager storage when Remember me is checked
+      if (rememberMe && typeof window !== 'undefined' && typeof navigator !== 'undefined') {
+        const PassCred = (window as unknown as { PasswordCredential?: PasswordCredentialConstructor })
+          .PasswordCredential;
+        if (PassCred && navigator.credentials?.store) {
+          try {
+            const credential = new PassCred({
+              id: data.user.email,
+              password,
+              name: data.user.name,
+            });
+            await navigator.credentials.store(credential);
+          } catch {
+            // Non-critical if browser restricts credential storage
+          }
+        }
+      }
+
       onAuthenticated({
         user: data.user,
         token: data.token,
-        expiresAt: data.expiresAt || Date.now() + 15 * 60 * 1000,
+        expiresAt: data.expiresAt || Date.now() + 60 * 60 * 1000,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete request.');
@@ -63,12 +118,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
 
   return (
     <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full nova-atmosphere-dark text-white overflow-y-auto nova-scroll flex flex-col justify-center items-center pt-[max(24px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))]">
-      {/* Soft Diagonal Atmospheric Sheen */}
-      <div
-        aria-hidden="true"
-        className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(30,58,138,0.28)_0%,rgba(37,99,235,0.16)_30%,rgba(30,64,175,0.06)_60%,transparent_85%)] blur-3xl"
-      />
-      <div aria-hidden="true" className="nova-grain fixed inset-0" />
+      <AmbientBackdrop variant="dark" />
 
       <div className="relative z-10 w-full max-w-md space-y-6 my-auto">
         <div className="text-center space-y-2 px-2">
@@ -93,8 +143,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               }}
               className={`min-h-[42px] rounded-xl text-sm font-medium transition-all cursor-pointer ${
                 mode === 'signin'
-                  ? 'bg-white/18 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_2px_8px_rgba(0,0,0,0.25)] border border-white/25 backdrop-blur-lg'
-                  : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
+                  ? 'bg-blue-600 text-white shadow-[0_4px_14px_rgba(37,99,235,0.4),inset_0_1px_0_rgba(255,255,255,0.22)] border border-blue-400/35'
+                  : 'text-white/65 hover:text-white hover:bg-white/[0.04]'
               }`}
             >
               Sign in
@@ -107,8 +157,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               }}
               className={`min-h-[42px] rounded-xl text-sm font-medium transition-all cursor-pointer ${
                 mode === 'signup'
-                  ? 'bg-white/18 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_2px_8px_rgba(0,0,0,0.25)] border border-white/25 backdrop-blur-lg'
-                  : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
+                  ? 'bg-blue-600 text-white shadow-[0_4px_14px_rgba(37,99,235,0.4),inset_0_1px_0_rgba(255,255,255,0.22)] border border-blue-400/35'
+                  : 'text-white/65 hover:text-white hover:bg-white/[0.04]'
               }`}
             >
               Sign up
@@ -121,12 +171,13 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 <label className="block text-xs font-medium text-white mb-1.5">Name</label>
                 <input
                   type="text"
+                  name="name"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Your name"
                   autoComplete="name"
-                  className="w-full min-h-[46px] rounded-xl px-4 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-white/50 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
+                  className="w-full min-h-[46px] rounded-xl px-4 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-blue-400/75 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
                 />
               </div>
             )}
@@ -135,12 +186,13 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               <label className="block text-xs font-medium text-white mb-1.5">Email</label>
               <input
                 type="email"
+                name="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                autoComplete="email"
-                className="w-full min-h-[46px] rounded-xl px-4 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-white/50 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
+                autoComplete="username email"
+                className="w-full min-h-[46px] rounded-xl px-4 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-blue-400/75 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
               />
             </div>
 
@@ -149,13 +201,14 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
+                  name="password"
                   required
                   minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  className="w-full min-h-[46px] rounded-xl pl-4 pr-11 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-white/50 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
+                  className="w-full min-h-[46px] rounded-xl pl-4 pr-11 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-blue-400/75 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
                 />
                 <button
                   type="button"
@@ -168,6 +221,25 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               </div>
             </div>
 
+            <label className="flex items-center gap-2.5 pt-0.5 cursor-pointer select-none group">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={rememberMe}
+                onClick={() => setRememberMe((v) => !v)}
+                className={`w-5 h-5 rounded-md border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                  rememberMe
+                    ? 'bg-blue-500/80 border-blue-300/70 text-white shadow-[0_0_12px_rgba(59,130,246,0.35)]'
+                    : 'bg-white/[0.04] border-white/25 text-transparent hover:border-white/45'
+                }`}
+              >
+                <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+              </button>
+              <span className="text-xs text-white/80 group-hover:text-white transition-colors">
+                Remember me on this device
+              </span>
+            </label>
+
             {error && (
               <div className="rounded-xl nova-error-box px-4 py-2.5 text-xs text-center">
                 {error}
@@ -177,7 +249,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full min-h-[48px] rounded-xl text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all cursor-pointer bg-white/[0.12] hover:bg-white/[0.20] active:scale-[0.985] disabled:opacity-50 border border-white/30 shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),0_6px_20px_rgba(0,0,0,0.35)] backdrop-blur-xl"
+              className="w-full min-h-[48px] rounded-xl text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all cursor-pointer bg-blue-600 hover:bg-blue-500 active:bg-blue-700 active:scale-[0.985] disabled:opacity-50 border border-blue-400/30 shadow-[0_8px_24px_-4px_rgba(37,99,235,0.5),inset_0_1px_0_rgba(255,255,255,0.22)]"
             >
               {loading ? (
                 <>

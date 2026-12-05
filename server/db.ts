@@ -36,7 +36,10 @@ export interface UserRecord {
   name: string;
   email: string;
   passwordHash: string;
+  rememberMe: boolean;
+  lastLoginAt: number;
   createdAt: number;
+  updatedAt: number;
 }
 
 export interface SessionRecord {
@@ -46,6 +49,8 @@ export interface SessionRecord {
   rotatedAt?: number;
   retiredHashes?: string[];
   userId: string;
+  rememberMe: boolean;
+  neverExpires: boolean;
   deviceLabel?: string;
   expiresAt: number;
   lastUsedAt?: number;
@@ -221,23 +226,54 @@ function loadJsonDb(): NovaJsonSchema {
   }
   try {
     const parsed = JSON.parse(raw) as Partial<NovaJsonSchema>;
-    const normalizedSessions = Array.isArray(parsed.sessions)
-      ? parsed.sessions.map((s) => ({
-          ...s,
-          id: s.id || crypto.randomUUID(),
-          retiredHashes: Array.isArray(s.retiredHashes) ? s.retiredHashes : [],
-          revokedAt: s.revokedAt ?? null,
-        }))
+    const normalizedUsers: UserRecord[] = Array.isArray(parsed.users)
+      ? parsed.users
+          .filter((u) => u && typeof u.id === 'string' && typeof u.email === 'string')
+          .map((u) => {
+            const created = typeof u.createdAt === 'number' ? u.createdAt : Date.now();
+            return {
+              ...u,
+              email: u.email.trim().toLowerCase(),
+              rememberMe: typeof u.rememberMe === 'boolean' ? u.rememberMe : true,
+              lastLoginAt: typeof u.lastLoginAt === 'number' ? u.lastLoginAt : created,
+              createdAt: created,
+              updatedAt: typeof u.updatedAt === 'number' ? u.updatedAt : created,
+            };
+          })
       : [];
+
+    const normalizedSessions: SessionRecord[] = Array.isArray(parsed.sessions)
+      ? parsed.sessions
+          .filter((s) => s && typeof s.userId === 'string' && s.userId.length > 0)
+          .map((s) => ({
+            ...s,
+            id: s.id || crypto.randomUUID(),
+            rememberMe: typeof s.rememberMe === 'boolean' ? s.rememberMe : true,
+            neverExpires: s.neverExpires !== false,
+            retiredHashes: Array.isArray(s.retiredHashes) ? s.retiredHashes : [],
+            revokedAt: s.revokedAt ?? null,
+          }))
+      : [];
+
     return {
       signingSecret: typeof parsed.signingSecret === 'string' ? parsed.signingSecret : undefined,
-      users: Array.isArray(parsed.users) ? parsed.users : [],
+      users: normalizedUsers,
       sessions: normalizedSessions,
-      projects: Array.isArray(parsed.projects) ? parsed.projects : [],
-      conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
-      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-      memories: Array.isArray(parsed.memories) ? parsed.memories : [],
-      attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+      projects: Array.isArray(parsed.projects)
+        ? parsed.projects.filter((p) => p && typeof p.userId === 'string' && p.userId.length > 0)
+        : [],
+      conversations: Array.isArray(parsed.conversations)
+        ? parsed.conversations.filter((c) => c && typeof c.userId === 'string' && c.userId.length > 0)
+        : [],
+      messages: Array.isArray(parsed.messages)
+        ? parsed.messages.filter((m) => m && typeof m.userId === 'string' && m.userId.length > 0)
+        : [],
+      memories: Array.isArray(parsed.memories)
+        ? parsed.memories.filter((m) => m && typeof m.userId === 'string' && m.userId.length > 0)
+        : [],
+      attachments: Array.isArray(parsed.attachments)
+        ? parsed.attachments.filter((a) => a && typeof a.userId === 'string' && a.userId.length > 0)
+        : [],
       settingsByUser:
         parsed.settingsByUser && typeof parsed.settingsByUser === 'object'
           ? parsed.settingsByUser
@@ -267,7 +303,58 @@ function persistJsonDb(data: NovaJsonSchema): void {
 
 const store: NovaJsonSchema = loadJsonDb();
 
+// Explicit per-userId and ID indexes for O(1) lookup and strict tenant isolation
+const usersByIdIdx = new Map<string, UserRecord>();
+const usersByEmailIdx = new Map<string, UserRecord>();
+const sessionsByIdIdx = new Map<string, SessionRecord>();
+const projectsByUserIdx = new Map<string, ProjectRecord[]>();
+const conversationsByUserIdx = new Map<string, ConversationRecord[]>();
+const memoriesByUserIdx = new Map<string, MemoryRecord[]>();
+const attachmentsByUserIdx = new Map<string, AttachmentRecord[]>();
+
+function pushToUserIndex<T>(map: Map<string, T[]>, userId: string, item: T): void {
+  let list = map.get(userId);
+  if (!list) {
+    list = [];
+    map.set(userId, list);
+  }
+  list.push(item);
+}
+
+function rebuildIndexes(): void {
+  usersByIdIdx.clear();
+  usersByEmailIdx.clear();
+  sessionsByIdIdx.clear();
+  projectsByUserIdx.clear();
+  conversationsByUserIdx.clear();
+  memoriesByUserIdx.clear();
+  attachmentsByUserIdx.clear();
+
+  for (const u of store.users) {
+    usersByIdIdx.set(u.id, u);
+    usersByEmailIdx.set(u.email, u);
+  }
+  for (const s of store.sessions) {
+    sessionsByIdIdx.set(s.id, s);
+  }
+  for (const p of store.projects) {
+    pushToUserIndex(projectsByUserIdx, p.userId, p);
+  }
+  for (const c of store.conversations) {
+    pushToUserIndex(conversationsByUserIdx, c.userId, c);
+  }
+  for (const m of store.memories) {
+    pushToUserIndex(memoriesByUserIdx, m.userId, m);
+  }
+  for (const a of store.attachments) {
+    pushToUserIndex(attachmentsByUserIdx, a.userId, a);
+  }
+}
+
+rebuildIndexes();
+
 function saveStore(): void {
+  rebuildIndexes();
   persistJsonDb(store);
 }
 
@@ -295,17 +382,18 @@ for (const legacyFile of ['nova.db', 'nova.db-wal', 'nova.db-shm']) {
 // Users & Sessions
 export function findUserByEmail(email: string): UserRecord | null {
   const normalized = email.trim().toLowerCase();
-  return store.users.find((u) => u.email === normalized) ?? null;
+  return usersByEmailIdx.get(normalized) ?? null;
 }
 
 export function findUserById(id: string): UserRecord | null {
-  return store.users.find((u) => u.id === id) ?? null;
+  return usersByIdIdx.get(id) ?? null;
 }
 
 export function createUser(input: {
   name: string;
   email: string;
   passwordHash: string;
+  rememberMe?: boolean;
 }): UserRecord {
   const now = Date.now();
   const user: UserRecord = {
@@ -313,7 +401,10 @@ export function createUser(input: {
     name: input.name.trim(),
     email: input.email.trim().toLowerCase(),
     passwordHash: input.passwordHash,
+    rememberMe: input.rememberMe !== false,
+    lastLoginAt: now,
     createdAt: now,
+    updatedAt: now,
   };
   store.users.push(user);
   store.settingsByUser[user.id] = {
@@ -324,12 +415,48 @@ export function createUser(input: {
   return user;
 }
 
+export function recordUserLogin(userId: string, rememberMe?: boolean): UserRecord | null {
+  const idx = store.users.findIndex((u) => u.id === userId);
+  if (idx === -1) return null;
+  const now = Date.now();
+  const existing = store.users[idx];
+  const updated: UserRecord = {
+    ...existing,
+    rememberMe: typeof rememberMe === 'boolean' ? rememberMe : existing.rememberMe,
+    lastLoginAt: now,
+    updatedAt: now,
+  };
+  store.users[idx] = updated;
+  saveStore();
+  return updated;
+}
+
 export function updateUserName(userId: string, name: string): UserRecord | null {
   const idx = store.users.findIndex((u) => u.id === userId);
   if (idx === -1) return null;
   const clean = name.trim().slice(0, 80);
   if (!clean) return null;
-  const updated: UserRecord = { ...store.users[idx], name: clean };
+  const updated: UserRecord = { ...store.users[idx], name: clean, updatedAt: Date.now() };
+  store.users[idx] = updated;
+  saveStore();
+  return updated;
+}
+
+export function updateUserProfile(
+  userId: string,
+  patch: { name?: string; rememberMe?: boolean }
+): UserRecord | null {
+  const idx = store.users.findIndex((u) => u.id === userId);
+  if (idx === -1) return null;
+  const existing = store.users[idx];
+  const cleanName = patch.name !== undefined ? patch.name.trim().slice(0, 80) : existing.name;
+  if (!cleanName) return null;
+  const updated: UserRecord = {
+    ...existing,
+    name: cleanName,
+    rememberMe: typeof patch.rememberMe === 'boolean' ? patch.rememberMe : existing.rememberMe,
+    updatedAt: Date.now(),
+  };
   store.users[idx] = updated;
   saveStore();
   return updated;
@@ -373,14 +500,17 @@ export function createSession(
   userId: string,
   tokenHash: string,
   ttlMs: number,
-  deviceLabel?: string
+  deviceLabel?: string,
+  rememberMe = true
 ): SessionRecord {
   const now = Date.now();
-  // Clean up only sessions that were explicitly revoked > 7 days ago or truly expired
+  // Prune ONLY sessions that were explicitly revoked > 7 days ago.
+  // Never prune active neverExpires sessions.
   const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
   store.sessions = store.sessions.filter((s) => {
     if (s.revokedAt && now - s.revokedAt > sevenDaysMs) return false;
-    return s.expiresAt > now;
+    if (!s.neverExpires && s.expiresAt <= now) return false;
+    return true;
   });
   const rec: SessionRecord = {
     id: crypto.randomUUID(),
@@ -389,6 +519,8 @@ export function createSession(
     rotatedAt: now,
     retiredHashes: [],
     userId,
+    rememberMe,
+    neverExpires: true,
     deviceLabel: deviceLabel?.slice(0, 120),
     expiresAt: now + ttlMs,
     lastUsedAt: now,
@@ -402,9 +534,10 @@ export function createSession(
 
 export function findSessionById(sessionId: string): SessionRecord | null {
   const now = Date.now();
-  const session = store.sessions.find((s) => s.id === sessionId);
+  const session = sessionsByIdIdx.get(sessionId) ?? null;
   if (!session) return null;
-  if (session.revokedAt || session.expiresAt <= now) {
+  if (session.revokedAt) return null;
+  if (!session.neverExpires && session.expiresAt <= now) {
     return null;
   }
   return session;
@@ -414,14 +547,15 @@ export function findSessionByTokenHash(tokenHash: string): SessionRecord | null 
   const now = Date.now();
   const session = store.sessions.find((s) => s.tokenHash === tokenHash);
   if (!session) return null;
-  if (session.revokedAt || session.expiresAt <= now) {
+  if (session.revokedAt) return null;
+  if (!session.neverExpires && session.expiresAt <= now) {
     return null;
   }
   return session;
 }
 
 export function getRawSessionForRefresh(sessionId: string): SessionRecord | null {
-  return store.sessions.find((s) => s.id === sessionId) ?? null;
+  return sessionsByIdIdx.get(sessionId) ?? null;
 }
 
 export function rotateSessionRefreshToken(
@@ -504,15 +638,13 @@ export function updateSettings(userId: string, patch: Partial<NovaSettings>): No
   return next;
 }
 
-// Projects (per-user)
+// Projects (per-user, indexed by userId)
 export function listProjects(userId: string): ProjectRecord[] {
-  return store.projects
-    .filter((p) => p.userId === userId)
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+  return [...(projectsByUserIdx.get(userId) ?? [])].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function getProject(id: string, userId: string): ProjectRecord | null {
-  return store.projects.find((p) => p.id === id && p.userId === userId) ?? null;
+  return (projectsByUserIdx.get(userId) ?? []).find((p) => p.id === id) ?? null;
 }
 
 export function createProject(
@@ -587,9 +719,9 @@ export function deleteProject(id: string, userId: string): boolean {
   return true;
 }
 
-// Conversations (per-user)
+// Conversations (per-user, indexed by userId)
 export function listConversations(userId: string, search?: string): ConversationRecord[] {
-  const userConvs = store.conversations.filter((c) => c.userId === userId);
+  const userConvs = conversationsByUserIdx.get(userId) ?? [];
   const q = search?.trim().toLowerCase();
   const filtered = q
     ? userConvs.filter((c) => {
@@ -603,7 +735,7 @@ export function listConversations(userId: string, search?: string): Conversation
 }
 
 export function getConversation(id: string, userId: string): ConversationRecord | null {
-  return store.conversations.find((c) => c.id === id && c.userId === userId) ?? null;
+  return (conversationsByUserIdx.get(userId) ?? []).find((c) => c.id === id) ?? null;
 }
 
 export function createConversation(
@@ -615,16 +747,25 @@ export function createConversation(
     modelPreference?: string;
   }
 ): ConversationRecord {
-  if (input?.id) {
-    const existing = store.conversations.find((c) => c.id === input.id && c.userId === userId);
+  let assignedId = input?.id;
+  if (assignedId) {
+    const existing = store.conversations.find((c) => c.id === assignedId && c.userId === userId);
     if (existing) return existing;
+    const collisionWithOtherUser = store.conversations.some(
+      (c) => c.id === assignedId && c.userId !== userId
+    );
+    if (collisionWithOtherUser) {
+      assignedId = crypto.randomUUID();
+    }
   }
+  const safeProjectId =
+    input?.projectId && getProject(input.projectId, userId) ? input.projectId : null;
   const now = Date.now();
   const rec: ConversationRecord = {
-    id: input?.id || crypto.randomUUID(),
+    id: assignedId || crypto.randomUUID(),
     userId,
     title: (input?.title ?? 'New conversation').trim(),
-    projectId: input?.projectId ?? null,
+    projectId: safeProjectId,
     modelPreference: input?.modelPreference ?? 'auto',
     summary: '',
     createdAt: now,
@@ -648,10 +789,16 @@ export function updateConversation(
   const idx = store.conversations.findIndex((c) => c.id === id && c.userId === userId);
   if (idx === -1) return null;
   const existing = store.conversations[idx];
+  const nextProjectId =
+    patch.projectId === undefined
+      ? existing.projectId
+      : patch.projectId && getProject(patch.projectId, userId)
+        ? patch.projectId
+        : null;
   const updated: ConversationRecord = {
     ...existing,
     title: patch.title !== undefined ? patch.title.trim() : existing.title,
-    projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
+    projectId: nextProjectId,
     modelPreference:
       patch.modelPreference !== undefined ? patch.modelPreference : existing.modelPreference,
     summary: patch.summary !== undefined ? patch.summary : existing.summary,
@@ -700,15 +847,19 @@ export function createMessage(
     generatedImages?: GeneratedImageRef[];
   }
 ): MessageRecord {
-  if (input.id) {
+  let assignedId = input.id;
+  if (assignedId) {
     const existing = store.messages.find(
-      (m) => m.id === input.id && m.conversationId === input.conversationId && m.userId === userId
+      (m) => m.id === assignedId && m.conversationId === input.conversationId && m.userId === userId
     );
     if (existing) return existing;
+    if (store.messages.some((m) => m.id === assignedId && m.userId !== userId)) {
+      assignedId = crypto.randomUUID();
+    }
   }
   const now = Date.now();
   const rec: MessageRecord = {
-    id: input.id || crypto.randomUUID(),
+    id: assignedId || crypto.randomUUID(),
     userId,
     conversationId: input.conversationId,
     role: input.role,
@@ -747,9 +898,9 @@ export function getMessage(id: string, userId: string): MessageRecord | null {
   return store.messages.find((m) => m.id === id && m.userId === userId) ?? null;
 }
 
-// Memories (per-user)
+// Memories (per-user, indexed by userId)
 export function listMemories(userId: string, projectId?: string | null): MemoryRecord[] {
-  const userMemories = store.memories.filter((m) => m.userId === userId);
+  const userMemories = memoriesByUserIdx.get(userId) ?? [];
   const filtered = projectId
     ? userMemories.filter((m) => m.projectId === projectId || m.projectId === null)
     : userMemories;
@@ -766,12 +917,14 @@ export function createMemory(
     sourceConversationId?: string | null;
   }
 ): MemoryRecord {
+  const safeProjectId =
+    input.projectId && getProject(input.projectId, userId) ? input.projectId : null;
   const now = Date.now();
   const rec: MemoryRecord = {
     id: crypto.randomUUID(),
     userId,
     category: input.category,
-    projectId: input.projectId ?? null,
+    projectId: safeProjectId,
     content: input.content.trim(),
     embedding: input.embedding ?? null,
     sourceConversationId: input.sourceConversationId ?? null,
@@ -791,11 +944,17 @@ export function updateMemory(
   const idx = store.memories.findIndex((m) => m.id === id && m.userId === userId);
   if (idx === -1) return null;
   const existing = store.memories[idx];
+  const nextProjectId =
+    patch.projectId === undefined
+      ? existing.projectId
+      : patch.projectId && getProject(patch.projectId, userId)
+        ? patch.projectId
+        : null;
   const updated: MemoryRecord = {
     ...existing,
     category: patch.category ?? existing.category,
     content: patch.content !== undefined ? patch.content.trim() : existing.content,
-    projectId: patch.projectId !== undefined ? patch.projectId : existing.projectId,
+    projectId: nextProjectId,
     updatedAt: Date.now(),
   };
   store.memories[idx] = updated;
@@ -822,7 +981,7 @@ export function clearMemories(userId: string, projectId?: string | null): void {
   saveStore();
 }
 
-// Attachments (per-user)
+// Attachments (per-user, indexed by userId)
 export function createAttachmentRecord(
   userId: string,
   input: {
@@ -859,15 +1018,13 @@ export function createAttachmentRecord(
 
 export function getAttachment(id: string, userId?: string): AttachmentRecord | null {
   if (userId) {
-    return store.attachments.find((a) => a.id === id && a.userId === userId) ?? null;
+    return (attachmentsByUserIdx.get(userId) ?? []).find((a) => a.id === id) ?? null;
   }
   return store.attachments.find((a) => a.id === id) ?? null;
 }
 
 export function listAttachments(userId: string): AttachmentRecord[] {
-  return store.attachments
-    .filter((a) => a.userId === userId)
-    .sort((a, b) => b.createdAt - a.createdAt);
+  return [...(attachmentsByUserIdx.get(userId) ?? [])].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export function deleteAttachment(id: string, userId: string): boolean {

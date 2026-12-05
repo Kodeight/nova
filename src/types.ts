@@ -2,7 +2,10 @@ export interface AuthUser {
   id: string;
   name: string;
   email: string;
+  rememberMe: boolean;
+  lastLoginAt: number;
   createdAt: number;
+  updatedAt: number;
 }
 
 export interface MessageAttachmentRef {

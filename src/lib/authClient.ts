@@ -1,4 +1,10 @@
-import type { AuthUser } from '../types';
+import type {
+  AuthUser,
+  ConversationItem,
+  MemoryItem,
+  NovaSettings,
+  ProjectItem,
+} from '../types';
 import { computeBackoffDelay, fetchWithTimeout } from './connectionManager';
 
 export interface SessionCredentials {
@@ -15,6 +21,19 @@ export type BootRestoreResult =
 type AuthSyncMessage =
   | { type: 'refreshed'; session: SessionCredentials }
   | { type: 'signout' };
+
+export interface OfflineWorkspaceCache {
+  settings?: NovaSettings;
+  conversations?: ConversationItem[];
+  projects?: ProjectItem[];
+  memories?: MemoryItem[];
+  updatedAt: number;
+}
+
+const SAVED_EMAIL_KEY = 'nova_saved_email';
+const REMEMBER_ME_KEY = 'nova_remember_me';
+const OFFLINE_USER_KEY = 'nova_offline_user';
+const OFFLINE_WORKSPACE_PREFIX = 'nova_offline_workspace_';
 
 let currentToken: string | null = null;
 let currentExpiresAt = 0;
@@ -44,6 +63,116 @@ if (typeof BroadcastChannel !== 'undefined') {
   }
 }
 
+export function getRememberedLogin(): { email: string; rememberMe: boolean } {
+  try {
+    const flag = localStorage.getItem(REMEMBER_ME_KEY);
+    const rememberMe = flag === null ? true : flag === 'true';
+    const email = rememberMe ? localStorage.getItem(SAVED_EMAIL_KEY) || '' : '';
+    return { email, rememberMe };
+  } catch {
+    return { email: '', rememberMe: true };
+  }
+}
+
+export function saveRememberedLogin(email: string, rememberMe: boolean): void {
+  try {
+    localStorage.setItem(REMEMBER_ME_KEY, rememberMe ? 'true' : 'false');
+    if (rememberMe && email.trim()) {
+      localStorage.setItem(SAVED_EMAIL_KEY, email.trim().toLowerCase());
+    } else {
+      localStorage.removeItem(SAVED_EMAIL_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getOfflineCachedUser(): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(OFFLINE_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthUser;
+    if (parsed && typeof parsed.id === 'string' && typeof parsed.email === 'string') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setOfflineCachedUser(user: AuthUser | null): void {
+  try {
+    if (user) {
+      // Cache non-secret public profile metadata only (never passwords or tokens)
+      localStorage.setItem(OFFLINE_USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(OFFLINE_USER_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getOfflineWorkspaceCache(userId: string): OfflineWorkspaceCache | null {
+  if (!userId) return null;
+  try {
+    const raw = localStorage.getItem(`${OFFLINE_WORKSPACE_PREFIX}${userId}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as OfflineWorkspaceCache;
+  } catch {
+    return null;
+  }
+}
+
+export function setOfflineWorkspaceCache(
+  userId: string,
+  patch: Partial<OfflineWorkspaceCache>
+): void {
+  if (!userId) return;
+  try {
+    const existing = getOfflineWorkspaceCache(userId) ?? { updatedAt: Date.now() };
+    const next: OfflineWorkspaceCache = {
+      ...existing,
+      ...patch,
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem(`${OFFLINE_WORKSPACE_PREFIX}${userId}`, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearUserScopedStorage(userId?: string | null): void {
+  try {
+    sessionStorage.removeItem('nova_active_conv_id');
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (
+        k &&
+        (k.startsWith('nova_draft_') ||
+          k.startsWith('nova_active_conv_'))
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      sessionStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore
+  }
+
+  try {
+    if (userId) {
+      localStorage.removeItem(`${OFFLINE_WORKSPACE_PREFIX}${userId}`);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 export function subscribeSessionInvalidated(cb: () => void): () => void {
   invalidatedListeners.add(cb);
   return () => invalidatedListeners.delete(cb);
@@ -60,7 +189,7 @@ function scheduleProactiveRefresh(): void {
     proactiveTimer = null;
   }
   if (!currentToken || !currentExpiresAt) return;
-  const msUntilRefresh = Math.max(30_000, currentExpiresAt - Date.now() - 90_000);
+  const msUntilRefresh = Math.max(30_000, currentExpiresAt - Date.now() - 5 * 60_000);
   proactiveTimer = window.setTimeout(() => {
     if (currentToken) {
       refreshSessionSingleFlight().catch(() => undefined);
@@ -72,6 +201,7 @@ function applyLocalSession(session: SessionCredentials, broadcast = true): void 
   currentToken = session.token;
   currentExpiresAt = session.expiresAt;
   currentUser = session.user;
+  setOfflineCachedUser(session.user);
   scheduleProactiveRefresh();
   for (const fn of sessionUpdatedListeners) {
     fn(session);
@@ -90,6 +220,7 @@ export function setActiveSession(session: SessionCredentials): void {
 }
 
 export function clearLocalSession(broadcast = true): void {
+  const prevUserId = currentUser?.id;
   if (proactiveTimer) {
     window.clearTimeout(proactiveTimer);
     proactiveTimer = null;
@@ -97,6 +228,8 @@ export function clearLocalSession(broadcast = true): void {
   currentToken = null;
   currentExpiresAt = 0;
   currentUser = null;
+  setOfflineCachedUser(null);
+  clearUserScopedStorage(prevUserId);
   if (broadcast && syncChannel) {
     try {
       syncChannel.postMessage({ type: 'signout' } satisfies AuthSyncMessage);
@@ -175,7 +308,6 @@ export function refreshSessionSingleFlight(): Promise<
     const navLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     if (navLocks?.request) {
       return navLocks.request('nova_auth_refresh_lock', async () => {
-        // If another tab just updated our token via BroadcastChannel within last 10s, reuse it!
         if (currentToken && currentUser && currentExpiresAt - Date.now() > 120_000) {
           return {
             ok: true as const,
@@ -198,6 +330,10 @@ export async function ensureFreshAccessToken(): Promise<string | null> {
   if (currentToken && currentExpiresAt - Date.now() > 60_000) {
     return currentToken;
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    // Offline: never log out; return existing token if present
+    return currentToken;
+  }
   const refreshed = await refreshSessionSingleFlight();
   if (refreshed.ok) {
     return refreshed.session.token;
@@ -212,6 +348,10 @@ export async function ensureFreshAccessToken(): Promise<string | null> {
 }
 
 export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { status: 'network_error', reason: 'offline' };
+  }
+
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const headers: Record<string, string> = {
@@ -235,7 +375,8 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
       );
 
       if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
+        if (res.status === 401) {
+          setOfflineCachedUser(null);
           return { status: 'unauthenticated' };
         }
         if (attempt === 0 && res.status >= 500) {
@@ -267,6 +408,7 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         return { status: 'authenticated', session };
       }
 
+      setOfflineCachedUser(null);
       return { status: 'unauthenticated' };
     } catch {
       if (attempt === 0) {
@@ -326,9 +468,11 @@ export async function apiFetch(
   return res;
 }
 
-export async function signOutExplicitly(): Promise<void> {
+export async function signOutExplicitly(userId?: string | null): Promise<void> {
   const token = currentToken;
+  const targetUserId = userId || currentUser?.id;
   clearLocalSession(true);
+  clearUserScopedStorage(targetUserId);
   try {
     const headers: Record<string, string> = {
       'X-Requested-With': 'nova-client',

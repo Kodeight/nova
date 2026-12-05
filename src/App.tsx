@@ -11,6 +11,7 @@ import {
   User,
 } from 'lucide-react';
 import { AccountMenu } from './components/AccountMenu';
+import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { AuthView } from './components/AuthView';
 import { ChatThread } from './components/ChatThread';
 import { Composer } from './components/Composer';
@@ -24,10 +25,15 @@ import { VoiceModeOverlay } from './components/VoiceModeOverlay';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   apiFetch,
+  clearUserScopedStorage,
   ensureFreshAccessToken,
+  getOfflineCachedUser,
+  getOfflineWorkspaceCache,
   refreshSessionSingleFlight,
   restoreSessionOnBoot,
   setActiveSession,
+  setOfflineCachedUser,
+  setOfflineWorkspaceCache,
   signOutExplicitly,
   subscribeSessionInvalidated,
   subscribeSessionUpdated,
@@ -133,40 +139,22 @@ export default function App() {
 
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
-    const hash = window.location.hash;
-    const match = hash.match(/c=([a-zA-Z0-9-]+)/);
-    if (match) return match[1];
-    try {
-      return sessionStorage.getItem('nova_active_conv_id') || null;
-    } catch {
-      return null;
-    }
-  });
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
 
-  // Composer & Streaming State (draft restored across refreshes/network drops)
-  const draftKey = `nova_draft_${activeConversationId || 'new'}`;
-  const draftAttKey = `nova_draft_att_${activeConversationId || 'new'}`;
-  const [composerText, setComposerText] = useState(() => {
-    try {
-      return sessionStorage.getItem(`nova_draft_${activeConversationId || 'new'}`) || '';
-    } catch {
-      return '';
-    }
-  });
-  const [pendingAttachments, setPendingAttachments] = useState<UploadedAttachment[]>(() => {
-    try {
-      const raw = sessionStorage.getItem(`nova_draft_att_${activeConversationId || 'new'}`);
-      return raw ? (JSON.parse(raw) as UploadedAttachment[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Composer & Streaming State (draft scoped strictly per userId & conversationId)
+  const draftKey = authUser
+    ? `nova_draft_${authUser.id}_${activeConversationId || 'new'}`
+    : null;
+  const draftAttKey = authUser
+    ? `nova_draft_att_${authUser.id}_${activeConversationId || 'new'}`
+    : null;
+  const [composerText, setComposerText] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<UploadedAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -175,6 +163,7 @@ export default function App() {
   const [streamingText, setStreamingText] = useState('');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeUserIdRef = useRef<string | null>(null);
   const pendingSendIdsRef = useRef<Map<string, { clientConversationId: string; clientMessageId: string }>>(new Map());
   const bootReconnRef = useRef<ReconnectionManager | null>(null);
   const bgReconnRef = useRef<ReconnectionManager | null>(null);
@@ -182,8 +171,26 @@ export default function App() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [createInitialPrompt, setCreateInitialPrompt] = useState('');
 
-  // Persist unsent composer text & attachments in sessionStorage
+  // Restore user-scoped draft when switching user or conversation
   useEffect(() => {
+    if (!draftKey || !draftAttKey) return;
+    try {
+      const savedText = sessionStorage.getItem(draftKey);
+      if (savedText !== null) {
+        setComposerText(savedText);
+      }
+      const savedAtts = sessionStorage.getItem(draftAttKey);
+      if (savedAtts !== null) {
+        setPendingAttachments(JSON.parse(savedAtts) as UploadedAttachment[]);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [draftKey, draftAttKey]);
+
+  // Persist unsent composer text & attachments scoped to current userId
+  useEffect(() => {
+    if (!draftKey) return;
     try {
       if (composerText) {
         sessionStorage.setItem(draftKey, composerText);
@@ -196,6 +203,7 @@ export default function App() {
   }, [draftKey, composerText]);
 
   useEffect(() => {
+    if (!draftAttKey) return;
     try {
       if (pendingAttachments.length > 0) {
         sessionStorage.setItem(draftAttKey, JSON.stringify(pendingAttachments));
@@ -207,10 +215,11 @@ export default function App() {
     }
   }, [draftAttKey, pendingAttachments]);
 
-  const clearAuthState = useCallback(() => {
+  const resetWorkspaceState = useCallback((previousUserId?: string | null) => {
     abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     bgReconnRef.current?.stop();
-    setAuthUser(null);
+    pendingSendIdsRef.current.clear();
     setConversations([]);
     setMessages([]);
     setMemories([]);
@@ -219,15 +228,66 @@ export default function App() {
     setActiveProjectId(null);
     setPendingAttachments([]);
     setComposerText('');
+    setSearchQuery('');
+    setCreateInitialPrompt('');
+    setErrorBanner(null);
+    setStreamingText('');
+    setIsStreaming(false);
     setSettings(DEFAULT_SETTINGS);
     setActiveView('chat');
     setVoiceOpen(false);
-    try {
-      sessionStorage.removeItem('nova_active_conv_id');
-    } catch {
-      // Ignore
+    setMobileMenuOpen(false);
+    setMobileAccountOpen(false);
+    clearUserScopedStorage(previousUserId);
+    if (typeof window !== 'undefined' && window.location.hash) {
+      window.history.replaceState(null, '', window.location.pathname);
     }
   }, []);
+
+  const applyAuthenticatedUser = useCallback(
+    (nextUser: AuthUser) => {
+      const prevUserId = activeUserIdRef.current;
+      if (prevUserId && prevUserId !== nextUser.id) {
+        // Switching accounts: immediately wipe previous user's in-memory & cached state
+        resetWorkspaceState(prevUserId);
+      }
+      activeUserIdRef.current = nextUser.id;
+      setOfflineCachedUser(nextUser);
+
+      // Restore per-user active conversation pointer or hash only if no prior user was active
+      if (!prevUserId || prevUserId !== nextUser.id) {
+        const cachedWorkspace = getOfflineWorkspaceCache(nextUser.id);
+        if (cachedWorkspace) {
+          if (cachedWorkspace.settings) setSettings(cachedWorkspace.settings);
+          if (cachedWorkspace.conversations) setConversations(cachedWorkspace.conversations);
+          if (cachedWorkspace.projects) setProjects(cachedWorkspace.projects);
+          if (cachedWorkspace.memories) setMemories(cachedWorkspace.memories);
+        }
+        try {
+          const hashMatch = window.location.hash.match(/c=([a-zA-Z0-9-]+)/);
+          const savedConv = sessionStorage.getItem(`nova_active_conv_${nextUser.id}`);
+          const initialConv = hashMatch?.[1] || savedConv || null;
+          if (initialConv) {
+            setActiveConversationId(initialConv);
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+
+      setAuthUser(nextUser);
+      setBootNetworkError(false);
+      setBootFailureReason(null);
+    },
+    [resetWorkspaceState]
+  );
+
+  const clearAuthState = useCallback(() => {
+    const prevUserId = activeUserIdRef.current;
+    activeUserIdRef.current = null;
+    resetWorkspaceState(prevUserId);
+    setAuthUser(null);
+  }, [resetWorkspaceState]);
 
   const attemptBootRestore = useCallback(async (): Promise<{
     ok: boolean;
@@ -236,15 +296,17 @@ export default function App() {
     try {
       const result = await restoreSessionOnBoot();
       if (result.status === 'authenticated') {
-        setAuthUser(result.session.user);
-        setBootNetworkError(false);
-        setBootFailureReason(null);
+        applyAuthenticatedUser(result.session.user);
         return { ok: true };
       }
       if (result.status === 'unauthenticated') {
-        setAuthUser(null);
-        setBootNetworkError(false);
-        setBootFailureReason(null);
+        clearAuthState();
+        return { ok: true };
+      }
+      // Offline or transient network error on PWA boot: preserve authenticated shell if user was signed in
+      const cachedUser = getOfflineCachedUser();
+      if (cachedUser) {
+        applyAuthenticatedUser(cachedUser);
         return { ok: true };
       }
       setBootFailureReason(result.reason ?? 'network_error');
@@ -253,7 +315,7 @@ export default function App() {
     } finally {
       setAuthChecking(false);
     }
-  }, []);
+  }, [applyAuthenticatedUser, clearAuthState]);
 
   useEffect(() => {
     attemptBootRestore();
@@ -293,8 +355,7 @@ export default function App() {
 
   useEffect(() => {
     const unsubUpdate = subscribeSessionUpdated((session) => {
-      setAuthUser(session.user);
-      setBootNetworkError(false);
+      applyAuthenticatedUser(session.user);
     });
     const unsubInvalid = subscribeSessionInvalidated(() => {
       clearAuthState();
@@ -303,12 +364,13 @@ export default function App() {
       unsubUpdate();
       unsubInvalid();
     };
-  }, [clearAuthState]);
+  }, [applyAuthenticatedUser, clearAuthState]);
 
   const handleSignOut = useCallback(async () => {
+    const signingOutUserId = activeUserIdRef.current;
     setMobileAccountOpen(false);
     clearAuthState();
-    await signOutExplicitly();
+    await signOutExplicitly(signingOutUserId);
   }, [clearAuthState]);
 
   const handleAccountDeleted = useCallback(() => {
@@ -356,14 +418,15 @@ export default function App() {
     }
   }, [authUser, settings.theme]);
 
-  // Sync active conversation ID in URL hash and sessionStorage
+  // Sync active conversation ID in URL hash and per-user sessionStorage
   useEffect(() => {
     if (!authUser) return;
+    const convStorageKey = `nova_active_conv_${authUser.id}`;
     try {
       if (activeConversationId) {
-        sessionStorage.setItem('nova_active_conv_id', activeConversationId);
+        sessionStorage.setItem(convStorageKey, activeConversationId);
       } else {
-        sessionStorage.removeItem('nova_active_conv_id');
+        sessionStorage.removeItem(convStorageKey);
       }
     } catch {
       // Ignore
@@ -376,21 +439,26 @@ export default function App() {
   }, [authUser, activeConversationId]);
 
   const loadSettingsAndCapabilities = useCallback(async () => {
-    if (!authUser) return;
+    const targetUserId = authUser?.id;
+    if (!targetUserId) return;
     try {
       const [sRes, pRes] = await Promise.all([
         apiFetch('/api/settings', { timeoutMs: 8000 }),
         apiFetch('/api/providers', { timeoutMs: 8000 }),
       ]);
+      if (activeUserIdRef.current !== targetUserId) return;
       if (sRes.ok) {
         const s = (await sRes.json()) as NovaSettings;
+        if (activeUserIdRef.current !== targetUserId) return;
         setSettings(s);
+        setOfflineWorkspaceCache(targetUserId, { settings: s });
       }
       if (pRes.ok) {
         const pData = (await pRes.json()) as {
           imageGeneration: { available: boolean };
           voiceLiveWebSocket?: boolean;
         };
+        if (activeUserIdRef.current !== targetUserId) return;
         if (pData.imageGeneration) {
           setImageCap({ available: Boolean(pData.imageGeneration.available) });
         }
@@ -405,12 +473,19 @@ export default function App() {
 
   const loadConversations = useCallback(
     async (q?: string) => {
-      if (!authUser) return;
+      const targetUserId = authUser?.id;
+      if (!targetUserId) return;
       try {
         const url = q ? `/api/conversations?q=${encodeURIComponent(q)}` : '/api/conversations';
         const res = await apiFetch(url, { timeoutMs: 8000 });
+        if (activeUserIdRef.current !== targetUserId) return;
         if (res.ok) {
-          setConversations((await res.json()) as ConversationItem[]);
+          const list = (await res.json()) as ConversationItem[];
+          if (activeUserIdRef.current !== targetUserId) return;
+          setConversations(list);
+          if (!q) {
+            setOfflineWorkspaceCache(targetUserId, { conversations: list });
+          }
         }
       } catch {
         bgReconnRef.current?.start('Connection interrupted. Syncing conversations…');
@@ -420,20 +495,34 @@ export default function App() {
   );
 
   const loadProjects = useCallback(async () => {
-    if (!authUser) return;
+    const targetUserId = authUser?.id;
+    if (!targetUserId) return;
     try {
       const res = await apiFetch('/api/projects', { timeoutMs: 8000 });
-      if (res.ok) setProjects((await res.json()) as ProjectItem[]);
+      if (activeUserIdRef.current !== targetUserId) return;
+      if (res.ok) {
+        const list = (await res.json()) as ProjectItem[];
+        if (activeUserIdRef.current !== targetUserId) return;
+        setProjects(list);
+        setOfflineWorkspaceCache(targetUserId, { projects: list });
+      }
     } catch {
       // Ignore
     }
   }, [authUser]);
 
   const loadMemories = useCallback(async () => {
-    if (!authUser) return;
+    const targetUserId = authUser?.id;
+    if (!targetUserId) return;
     try {
       const res = await apiFetch('/api/memories', { timeoutMs: 8000 });
-      if (res.ok) setMemories((await res.json()) as MemoryItem[]);
+      if (activeUserIdRef.current !== targetUserId) return;
+      if (res.ok) {
+        const list = (await res.json()) as MemoryItem[];
+        if (activeUserIdRef.current !== targetUserId) return;
+        setMemories(list);
+        setOfflineWorkspaceCache(targetUserId, { memories: list });
+      }
     } catch {
       // Ignore
     }
@@ -441,9 +530,11 @@ export default function App() {
 
   const loadConversationMessages = useCallback(
     async (convId: string) => {
-      if (!authUser) return;
+      const targetUserId = authUser?.id;
+      if (!targetUserId) return;
       try {
         const res = await apiFetch(`/api/conversations/${convId}`, { timeoutMs: 8000 });
+        if (activeUserIdRef.current !== targetUserId) return;
         if (res.status === 404) {
           setActiveConversationId(null);
           setMessages([]);
@@ -457,8 +548,8 @@ export default function App() {
           conversation: ConversationItem;
           messages: MessageItem[];
         };
+        if (activeUserIdRef.current !== targetUserId) return;
         setMessages((prev) => {
-          // Preserve any optimistic unsent user message for this conversation if not yet persisted
           const optimistic = prev.filter(
             (m) =>
               m.id.startsWith('optimistic-') &&
@@ -468,7 +559,6 @@ export default function App() {
         });
         setActiveProjectId(data.conversation.projectId);
       } catch {
-        // Keep existing cached messages and trigger background recovery
         bgReconnRef.current?.start('Connection interrupted. Waiting to resync…');
       }
     },
@@ -492,6 +582,8 @@ export default function App() {
         await Promise.all([
           loadSettingsAndCapabilities(),
           loadConversations(searchQuery),
+          loadProjects(),
+          loadMemories(),
           activeConversationId ? loadConversationMessages(activeConversationId) : Promise.resolve(),
         ]);
         return true;
@@ -540,6 +632,8 @@ export default function App() {
     activeConversationId,
     loadSettingsAndCapabilities,
     loadConversations,
+    loadProjects,
+    loadMemories,
     loadConversationMessages,
   ]);
 
@@ -978,8 +1072,7 @@ export default function App() {
       <AuthView
         onAuthenticated={({ user, token, expiresAt }) => {
           setActiveSession({ user, token, expiresAt });
-          setAuthUser(user);
-          setBootNetworkError(false);
+          applyAuthenticatedUser(user);
         }}
       />
     );
@@ -1020,15 +1113,17 @@ export default function App() {
         }
       }}
     >
-      {/* Soft Diagonal Blue Atmospheric Sheen (only when NOT in active conversation and theme is dark) */}
-      {!isLight && !hasStartedConversation && (
-        <>
-          <div
-            aria-hidden="true"
-            className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(30,58,138,0.28)_0%,rgba(37,99,235,0.16)_30%,rgba(30,64,175,0.06)_60%,transparent_85%)] blur-3xl"
-          />
-          <div aria-hidden="true" className="nova-grain fixed inset-0" />
-        </>
+      {/* Gemini-Inspired Ambient Atmospheric Glow */}
+      {!hasStartedConversation && (
+        <AmbientBackdrop
+          variant={
+            isLight
+              ? 'light'
+              : settings.theme === 'midnight'
+                ? 'midnight'
+                : 'dark'
+          }
+        />
       )}
       {!isLight && hasStartedConversation && (
         <div aria-hidden="true" className="nova-grain fixed inset-0 opacity-40 pointer-events-none" />
@@ -1048,6 +1143,7 @@ export default function App() {
 
       {/* Sidebar */}
       <Sidebar
+        key={`sidebar-${authUser.id}`}
         user={authUser}
         onSignOut={handleSignOut}
         openMobile={mobileMenuOpen}
@@ -1173,6 +1269,7 @@ export default function App() {
         <main className="flex-1 overflow-y-auto nova-scroll flex flex-col pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
           {activeView === 'projects' && (
             <ProjectsView
+              key={`projects-${authUser.id}`}
               projects={projects}
               activeProjectId={activeProjectId}
               onCreateProject={async (input) => {
@@ -1206,6 +1303,7 @@ export default function App() {
 
           {activeView === 'create' && (
             <CreateImageView
+              key={`create-${authUser.id}`}
               imageCapability={imageCap}
               initialPrompt={createInitialPrompt}
               isLight={isLight}
@@ -1214,6 +1312,7 @@ export default function App() {
 
           {activeView === 'memory' && (
             <MemoryView
+              key={`memory-${authUser.id}`}
               memories={memories}
               projects={projects}
               onCreateMemory={async (input) => {
@@ -1246,9 +1345,10 @@ export default function App() {
 
           {activeView === 'settings' && (
             <SettingsView
+              key={`settings-${authUser.id}`}
               user={authUser}
               initialSection={settingsSection}
-              onUserUpdated={(updatedUser) => setAuthUser(updatedUser)}
+              onUserUpdated={(updatedUser) => applyAuthenticatedUser(updatedUser)}
               onAccountDeleted={handleAccountDeleted}
               onSignOut={handleSignOut}
               settings={settings}
@@ -1308,10 +1408,10 @@ export default function App() {
                           : 'text-white hover:text-white'
                       }`}
                     >
-                      <span className="shrink-0 text-white transition-opacity">
+                      <span className={`shrink-0 transition-opacity ${isLight ? 'text-blue-600' : 'text-sky-300/90 group-hover:text-white'}`}>
                         {s.icon}
                       </span>
-                      <span className="text-white">{s.label}</span>
+                      <span className={isLight ? 'text-slate-700 group-hover:text-slate-950' : 'text-white/95 group-hover:text-white'}>{s.label}</span>
                     </button>
                   ))}
                 </div>
@@ -1321,6 +1421,7 @@ export default function App() {
 
           {activeView === 'chat' && !showEmptyHome && (
             <ChatThread
+              key={`chat-${authUser.id}`}
               messages={messages}
               streamingText={streamingText}
               isStreaming={isStreaming}
@@ -1336,6 +1437,7 @@ export default function App() {
         {/* Bottom Pill-Shaped Capsule Composer */}
         {activeView === 'chat' && (
           <Composer
+            key={`composer-${authUser.id}`}
             value={composerText}
             onChange={setComposerText}
             attachments={pendingAttachments}
@@ -1432,6 +1534,7 @@ export default function App() {
 
       {/* Real-Time Voice Conversation Overlay */}
       <VoiceModeOverlay
+        key={`voice-${authUser.id}`}
         open={voiceOpen}
         conversationId={activeConversationId}
         voiceName={settings.voiceName}

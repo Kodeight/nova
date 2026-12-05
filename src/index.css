@@ -43,100 +43,205 @@
   }
 }
 
-/* Soft, Dark Diagonal Blue Atmosphere (stays strictly dark, subtle, and diagonal) */
-@keyframes nova-diagonal-flow {
-  0%, 100% {
-    background-position: 0% 0%, 0% 0%;
+/* Gemini-Inspired Multi-Layered Ambient Atmosphere (GPU-composited only) */
+@keyframes nova-drift-cobalt {
+  0% {
+    transform: translate3d(-4%, -3%, 0) scale(1) rotate(-3deg);
+    opacity: 0.84;
   }
   50% {
-    background-position: 14% 10%, 0% 0%;
+    transform: translate3d(5%, 2%, 0) scale(1.07) rotate(2deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-1%, 4%, 0) scale(0.98) rotate(-1deg);
+    opacity: 0.88;
   }
 }
 
-@keyframes nova-diagonal-ribbon {
-  0%, 100% {
-    transform: translate3d(-3%, -2%, 0) rotate(-14deg) scale(1);
-    opacity: 0.35;
+@keyframes nova-drift-cyan {
+  0% {
+    transform: translate3d(3%, -2%, 0) scale(1.02) rotate(2deg);
+    opacity: 0.78;
   }
   50% {
-    transform: translate3d(3%, 2%, 0) rotate(-12deg) scale(1.03);
-    opacity: 0.45;
+    transform: translate3d(-5%, 3%, 0) scale(0.96) rotate(-2deg);
+    opacity: 0.96;
+  }
+  100% {
+    transform: translate3d(2%, 1%, 0) scale(1.06) rotate(1deg);
+    opacity: 0.82;
+  }
+}
+
+@keyframes nova-drift-indigo {
+  0% {
+    transform: translate3d(-2%, 2%, 0) scale(0.98);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(4%, -3%, 0) scale(1.08);
+    opacity: 0.92;
+  }
+  100% {
+    transform: translate3d(-3%, -1%, 0) scale(1.02);
+    opacity: 0.76;
   }
 }
 
 .nova-atmosphere-dark {
-  background-color: #030408;
-  background-image:
-    linear-gradient(
-      135deg,
-      rgba(30, 64, 175, 0.18) 0%,
-      rgba(37, 99, 235, 0.12) 18%,
-      rgba(15, 23, 42, 0.14) 42%,
-      rgba(3, 4, 8, 0.96) 72%,
-      #030408 100%
-    ),
-    linear-gradient(
-      135deg,
-      rgba(15, 28, 64, 0.24) 0%,
-      rgba(7, 12, 28, 0.6) 46%,
-      #030408 100%
-    );
-  background-size: 130% 130%, 100% 100%;
-  animation: nova-diagonal-flow 26s ease-in-out infinite;
+  background-color: #06080e;
 }
 
 .nova-atmosphere-black {
-  background-color: #030407;
-  background-image: none;
+  background-color: #05070b;
 }
 
 .nova-atmosphere-midnight {
-  background-color: #020306;
-  background-image:
-    linear-gradient(
-      135deg,
-      rgba(30, 58, 138, 0.14) 0%,
-      rgba(15, 23, 42, 0.15) 32%,
-      rgba(2, 3, 6, 0.98) 75%,
-      #020306 100%
-    );
-  background-size: 130% 130%;
-  animation: nova-diagonal-flow 28s ease-in-out infinite;
+  background-color: #030408;
 }
 
 .nova-atmosphere-light {
-  background-color: #f4f7fc;
-  background-image:
-    linear-gradient(
-      135deg,
-      rgba(147, 197, 253, 0.32) 0%,
-      rgba(96, 165, 250, 0.18) 28%,
-      rgba(219, 234, 254, 0.35) 56%,
-      #f8fafc 100%
-    );
-  background-size: 130% 130%;
-  animation: nova-diagonal-flow 24s ease-in-out infinite;
+  background-color: #f3f7fd;
 }
 
-.nova-diagonal-sheen {
-  animation: nova-diagonal-ribbon 22s ease-in-out infinite;
+.nova-glow-cobalt,
+.nova-glow-cyan,
+.nova-glow-indigo {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
   will-change: transform, opacity;
+  filter: blur(56px);
+  -webkit-filter: blur(56px);
+  transform-origin: 50% 40%;
 }
 
-/* Subtle grain overlay echoing the atmospheric texture in the reference */
+@media (min-width: 768px) {
+  .nova-glow-cobalt,
+  .nova-glow-cyan,
+  .nova-glow-indigo {
+    filter: blur(80px);
+    -webkit-filter: blur(80px);
+  }
+}
+
+.nova-glow-cobalt {
+  top: -26%;
+  left: -18%;
+  width: min(130vw, 1180px);
+  height: min(68vh, 640px);
+  animation: nova-drift-cobalt 18s ease-in-out infinite alternate;
+}
+
+.nova-glow-cyan {
+  top: -22%;
+  right: -14%;
+  width: min(112vw, 980px);
+  height: min(60vh, 560px);
+  animation: nova-drift-cyan 22s ease-in-out infinite alternate;
+}
+
+.nova-glow-indigo {
+  top: -12%;
+  left: 16%;
+  width: min(96vw, 860px);
+  height: min(56vh, 520px);
+  animation: nova-drift-indigo 24s ease-in-out infinite alternate;
+}
+
+.nova-glow-cobalt-dark {
+  background: radial-gradient(
+    68% 62% at 44% 42%,
+    rgba(37, 99, 235, 0.36) 0%,
+    rgba(29, 78, 216, 0.20) 28%,
+    rgba(30, 64, 175, 0.08) 56%,
+    transparent 78%
+  );
+}
+
+.nova-glow-cobalt-voice {
+  background: radial-gradient(
+    68% 62% at 48% 42%,
+    rgba(59, 130, 246, 0.42) 0%,
+    rgba(37, 99, 235, 0.24) 30%,
+    rgba(30, 64, 175, 0.09) 58%,
+    transparent 80%
+  );
+}
+
+.nova-glow-cobalt-light {
+  background: radial-gradient(
+    68% 62% at 44% 42%,
+    rgba(96, 165, 250, 0.34) 0%,
+    rgba(59, 130, 246, 0.16) 34%,
+    rgba(147, 197, 253, 0.06) 62%,
+    transparent 80%
+  );
+}
+
+.nova-glow-cyan-dark {
+  background: radial-gradient(
+    64% 58% at 54% 44%,
+    rgba(56, 189, 248, 0.24) 0%,
+    rgba(96, 165, 250, 0.13) 30%,
+    rgba(37, 99, 235, 0.05) 58%,
+    transparent 78%
+  );
+}
+
+.nova-glow-cyan-voice {
+  background: radial-gradient(
+    64% 58% at 52% 44%,
+    rgba(103, 232, 249, 0.28) 0%,
+    rgba(56, 189, 248, 0.16) 32%,
+    rgba(59, 130, 246, 0.06) 58%,
+    transparent 80%
+  );
+}
+
+.nova-glow-cyan-light {
+  background: radial-gradient(
+    64% 58% at 54% 44%,
+    rgba(56, 189, 248, 0.22) 0%,
+    rgba(125, 211, 252, 0.12) 34%,
+    transparent 78%
+  );
+}
+
+.nova-glow-indigo-dark {
+  background: radial-gradient(
+    60% 60% at 50% 42%,
+    rgba(79, 70, 229, 0.20) 0%,
+    rgba(67, 56, 202, 0.09) 34%,
+    rgba(30, 58, 138, 0.03) 60%,
+    transparent 78%
+  );
+}
+
+.nova-glow-indigo-light {
+  background: radial-gradient(
+    60% 60% at 50% 42%,
+    rgba(129, 140, 248, 0.18) 0%,
+    rgba(165, 180, 252, 0.08) 36%,
+    transparent 78%
+  );
+}
+
+/* Subtle grain overlay to soften atmospheric gradients */
 .nova-grain {
   background-image: radial-gradient(rgba(255, 255, 255, 0.08) 0.6px, transparent 0.6px);
   background-size: 3px 3px;
-  opacity: 0.16;
+  opacity: 0.14;
   pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nova-atmosphere-dark,
-  .nova-atmosphere-midnight,
-  .nova-atmosphere-light,
-  .nova-diagonal-sheen {
+  .nova-glow-cobalt,
+  .nova-glow-cyan,
+  .nova-glow-indigo {
     animation: none !important;
+    transform: none !important;
   }
 }
 

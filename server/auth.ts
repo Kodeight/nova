@@ -8,6 +8,7 @@ import {
   findUserById,
   getOrCreateSigningSecret,
   getRawSessionForRefresh,
+  recordUserLogin,
   revokeSessionById,
   rotateSessionRefreshToken,
   touchSessionExpiry,
@@ -16,12 +17,12 @@ import {
 } from './db.ts';
 
 export const REFRESH_COOKIE_NAME = 'nova_rt';
-export const ACCESS_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
-export const REFRESH_TOKEN_TTL_MS = 400 * 24 * 60 * 60 * 1000; // 400 days (browser max, sliding-renewed)
-const ROTATION_GRACE_MS = 30 * 1000; // 30s grace window for concurrent tabs / flaky network retries
+export const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000; // 60 minutes (silently auto-refreshed)
+export const REFRESH_TOKEN_TTL_MS = 400 * 24 * 60 * 60 * 1000; // 400 days (browser max, sliding-renewed indefinitely)
+const ROTATION_INTERVAL_MS = 12 * 60 * 60 * 1000; // Rotate refresh secret at most every 12h to avoid mobile/PWA cookie races
+const ROTATION_GRACE_MS = 60 * 60 * 1000; // 1h grace window for concurrent tabs / offline PWA retries
 
-// Holds the active post-rotation raw secret for 30s so concurrent within-grace refreshes
-// receive the same valid cookie without re-rotating and prematurely retiring the old token.
+// Holds the active post-rotation raw secret so concurrent/sleeping tabs recover cleanly
 const graceRotatedSecrets = new Map<string, { secret: string; expiresAt: number }>();
 
 const TOKEN_SIGNING_SECRET =
@@ -33,7 +34,10 @@ export interface PublicUser {
   id: string;
   name: string;
   email: string;
+  rememberMe: boolean;
+  lastLoginAt: number;
   createdAt: number;
+  updatedAt: number;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -54,7 +58,10 @@ export function toPublicUser(u: UserRecord): PublicUser {
     id: u.id,
     name: u.name,
     email: u.email,
+    rememberMe: u.rememberMe,
+    lastLoginAt: u.lastLoginAt,
     createdAt: u.createdAt,
+    updatedAt: u.updatedAt,
   };
 }
 
@@ -65,10 +72,13 @@ export function hashPassword(password: string): string {
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
-  const [salt, expectedHex] = storedHash.split(':');
-  if (!salt || !expectedHex) return false;
-  const actualBuf = crypto.scryptSync(password, salt, 64);
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex || !/^[0-9a-f]+$/i.test(expectedHex)) return false;
   const expectedBuf = Buffer.from(expectedHex, 'hex');
+  if (expectedBuf.length !== 64) return false;
+  const actualBuf = crypto.scryptSync(password, salt, 64);
   if (actualBuf.length !== expectedBuf.length) return false;
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
@@ -269,8 +279,7 @@ export function verifyRefreshCookieReadOnly(req: Request): { user: PublicUser; s
   const matchesCurrent = timingSafeEqualStr(presentedHash, session.tokenHash);
   const matchesRecentPrev =
     Boolean(session.previousTokenHash) &&
-    timingSafeEqualStr(presentedHash, session.previousTokenHash!) &&
-    Date.now() - (session.rotatedAt ?? 0) <= ROTATION_GRACE_MS;
+    timingSafeEqualStr(presentedHash, session.previousTokenHash!);
 
   if (!matchesCurrent && !matchesRecentPrev) return null;
 
@@ -283,11 +292,12 @@ export function verifyRefreshCookieReadOnly(req: Request): { user: PublicUser; s
 export function issueNewSessionCredentials(
   req: Request,
   res: Response,
-  user: UserRecord
+  user: UserRecord,
+  rememberMe = true
 ): { user: PublicUser; token: string; expiresAt: number; sessionId: string } {
   const rawSecret = crypto.randomBytes(32).toString('hex');
   const deviceLabel = String(req.headers['user-agent'] || 'browser').slice(0, 120);
-  const session = createSession(user.id, hashToken(rawSecret), REFRESH_TOKEN_TTL_MS, deviceLabel);
+  const session = createSession(user.id, hashToken(rawSecret), REFRESH_TOKEN_TTL_MS, deviceLabel, rememberMe);
   setRefreshCookie(req, res, `${session.id}.${rawSecret}`);
   const access = signAccessToken(user.id, session.id);
   return {
@@ -300,7 +310,7 @@ export function issueNewSessionCredentials(
 
 export type RefreshResult =
   | { ok: true; user: PublicUser; token: string; expiresAt: number; sessionId: string }
-  | { ok: false; code: 'NO_COOKIE' | 'SESSION_REVOKED' | 'TOKEN_REUSE_DETECTED' | 'INVALID_TOKEN' };
+  | { ok: false; code: 'NO_COOKIE' | 'SESSION_REVOKED' | 'INVALID_TOKEN' };
 
 export function refreshSessionFromCookie(
   req: Request,
@@ -315,7 +325,11 @@ export function refreshSessionFromCookie(
   }
 
   const session = getRawSessionForRefresh(parsed.sessionId);
-  if (!session || session.revokedAt || session.expiresAt <= Date.now()) {
+  if (!session || session.revokedAt) {
+    clearRefreshCookie(req, res);
+    return { ok: false, code: 'SESSION_REVOKED' };
+  }
+  if (!session.neverExpires && session.expiresAt <= Date.now()) {
     clearRefreshCookie(req, res);
     return { ok: false, code: 'SESSION_REVOKED' };
   }
@@ -325,20 +339,33 @@ export function refreshSessionFromCookie(
   const matchesPrevious =
     Boolean(session.previousTokenHash) &&
     timingSafeEqualStr(presentedHash, session.previousTokenHash!);
-  const withinGrace = Date.now() - (session.rotatedAt ?? 0) <= ROTATION_GRACE_MS;
+  const matchesRetired = (session.retiredHashes ?? []).some((h) => timingSafeEqualStr(presentedHash, h));
+
+  const user = findUserById(session.userId);
+  if (!user) {
+    graceRotatedSecrets.delete(session.id);
+    revokeSessionById(session.id);
+    clearRefreshCookie(req, res);
+    return { ok: false, code: 'SESSION_REVOKED' };
+  }
 
   if (!matchesCurrent) {
-    if (matchesPrevious && withinGrace) {
-      // Safe concurrent tab or network-retry grace recovery without re-rotating or revoking session
-      const user = findUserById(session.userId);
-      if (!user) {
-        clearRefreshCookie(req, res);
-        return { ok: false, code: 'SESSION_REVOKED' };
-      }
+    if (matchesPrevious || matchesRetired) {
+      // Recover gracefully when a PWA/mobile tab wakes up with a prior rotated cookie.
+      // Never auto-revoke an active session unless the user explicitly logs out.
       const cached = graceRotatedSecrets.get(session.id);
       if (cached && cached.expiresAt > Date.now()) {
         setRefreshCookie(req, res, `${session.id}.${cached.secret}`);
+      } else {
+        const nextSecret = crypto.randomBytes(32).toString('hex');
+        rotateSessionRefreshToken(session.id, hashToken(nextSecret), REFRESH_TOKEN_TTL_MS);
+        graceRotatedSecrets.set(session.id, {
+          secret: nextSecret,
+          expiresAt: Date.now() + ROTATION_GRACE_MS,
+        });
+        setRefreshCookie(req, res, `${session.id}.${nextSecret}`);
       }
+      touchSessionExpiry(session.id, REFRESH_TOKEN_TTL_MS);
       const access = signAccessToken(user.id, session.id);
       return {
         ok: true,
@@ -349,29 +376,12 @@ export function refreshSessionFromCookie(
       };
     }
 
-    // Confirmed stale token reuse (outside grace window or retired hash) -> revoke ONLY this device session
-    const isRetiredReuse =
-      matchesPrevious ||
-      (session.retiredHashes ?? []).some((h) => timingSafeEqualStr(presentedHash, h));
-    if (isRetiredReuse) {
-      graceRotatedSecrets.delete(session.id);
-      revokeSessionById(session.id);
-      clearRefreshCookie(req, res);
-      return { ok: false, code: 'TOKEN_REUSE_DETECTED' };
-    }
-
     return { ok: false, code: 'INVALID_TOKEN' };
   }
 
-  const user = findUserById(session.userId);
-  if (!user) {
-    graceRotatedSecrets.delete(session.id);
-    revokeSessionById(session.id);
-    clearRefreshCookie(req, res);
-    return { ok: false, code: 'SESSION_REVOKED' };
-  }
-
-  if (rotate) {
+  // Rolling renewal: rotate at most once per ROTATION_INTERVAL_MS, otherwise keep secret stable & extend cookie TTL
+  const shouldRotate = rotate && Date.now() - (session.rotatedAt ?? 0) >= ROTATION_INTERVAL_MS;
+  if (shouldRotate) {
     const nextSecret = crypto.randomBytes(32).toString('hex');
     rotateSessionRefreshToken(session.id, hashToken(nextSecret), REFRESH_TOKEN_TTL_MS);
     graceRotatedSecrets.set(session.id, {
@@ -381,6 +391,7 @@ export function refreshSessionFromCookie(
     setRefreshCookie(req, res, `${session.id}.${nextSecret}`);
   } else {
     touchSessionExpiry(session.id, REFRESH_TOKEN_TTL_MS);
+    setRefreshCookie(req, res, `${session.id}.${parsed.secret}`);
   }
 
   const access = signAccessToken(user.id, session.id);
@@ -419,11 +430,13 @@ export function registerUserAccount(
     name: string;
     email: string;
     password: string;
+    rememberMe?: boolean;
   }
 ): { user: PublicUser; token: string; expiresAt: number } {
   const cleanName = input.name.trim();
   const cleanEmail = input.email.trim().toLowerCase();
   const cleanPassword = input.password;
+  const rememberMe = input.rememberMe !== false;
 
   if (cleanName.length < 1 || cleanName.length > 80) {
     throw new Error('Please enter your name.');
@@ -442,8 +455,9 @@ export function registerUserAccount(
     name: cleanName,
     email: cleanEmail,
     passwordHash: hashPassword(cleanPassword),
+    rememberMe,
   });
-  const issued = issueNewSessionCredentials(req, res, user);
+  const issued = issueNewSessionCredentials(req, res, user, rememberMe);
   return { user: issued.user, token: issued.token, expiresAt: issued.expiresAt };
 }
 
@@ -453,6 +467,7 @@ export function authenticateUserAccount(
   input: {
     email: string;
     password: string;
+    rememberMe?: boolean;
   }
 ): { user: PublicUser; token: string; expiresAt: number } {
   const cleanEmail = input.email.trim().toLowerCase();
@@ -460,17 +475,21 @@ export function authenticateUserAccount(
   if (!user || !verifyPassword(input.password, user.passwordHash)) {
     throw new Error('Invalid email or password.');
   }
-  const issued = issueNewSessionCredentials(req, res, user);
+  const rememberMe = typeof input.rememberMe === 'boolean' ? input.rememberMe : user.rememberMe;
+  const updatedUser = recordUserLogin(user.id, rememberMe) ?? user;
+  const issued = issueNewSessionCredentials(req, res, updatedUser, rememberMe);
   return { user: issued.user, token: issued.token, expiresAt: issued.expiresAt };
 }
 
 export function signOutSessionFromRequest(req: Request, res: Response, authenticatedSessionId?: string): void {
   if (authenticatedSessionId) {
+    graceRotatedSecrets.delete(authenticatedSessionId);
     revokeSessionById(authenticatedSessionId);
   } else {
     const cookies = parseCookies(req);
     const parsed = parseRefreshCookieValue(cookies[REFRESH_COOKIE_NAME]);
     if (parsed) {
+      graceRotatedSecrets.delete(parsed.sessionId);
       revokeSessionById(parsed.sessionId);
     }
   }

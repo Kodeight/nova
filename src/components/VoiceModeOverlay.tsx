@@ -15,6 +15,7 @@ import {
   unlockVoiceOutputContext,
 } from '../lib/voiceAudio';
 import type { MessageItem } from '../types';
+import { AmbientBackdrop } from './AmbientBackdrop';
 
 export type VoiceOrbState =
   | 'idle'
@@ -1559,10 +1560,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       aria-modal="true"
       aria-label="Voice Conversation"
     >
-      <div
-        aria-hidden="true"
-        className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(147,197,253,0.28)_0%,rgba(96,165,250,0.24)_28%,rgba(59,130,246,0.16)_54%,transparent_80%)] blur-3xl"
-      />
+      <AmbientBackdrop variant="voice" />
       {/* Top Bar */}
       <div className="relative z-10 flex items-center justify-between max-w-2xl w-full mx-auto">
         <div className="flex items-center gap-2.5">
