@@ -1183,7 +1183,7 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative z-10">
         {/* Minimal Navigation Header (No separate Settings icon; Account access on mobile) */}
-        <header className="pt-[max(10px,calc(env(safe-area-inset-top)+4px))] pb-1 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shrink-0 relative z-30">
+        <header className="pt-[max(26px,calc(env(safe-area-inset-top)+20px))] lg:pt-2.5 pb-1 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shrink-0 relative z-30">
           <div className="min-h-[48px] sm:min-h-[52px] px-3.5 sm:px-6 flex items-center justify-between gap-3">
             {/* Left: Mobile drawer trigger / Desktop collapsed expand & quick new chat */}
             <div className="flex items-center gap-1.5 min-w-0">
@@ -1437,7 +1437,7 @@ export default function App() {
         {/* Persistent Bottom Theme Fade */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[calc(108px+env(safe-area-inset-bottom))] z-[15] nova-bottom-fade"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[calc(88px+env(safe-area-inset-bottom))] z-[15] nova-bottom-fade"
         />
 
         {/* Bottom Pill-Shaped Capsule Composer */}
@@ -1455,57 +1455,6 @@ export default function App() {
             uploadProgress={uploadProgress}
             isStreaming={isStreaming}
             onSend={handleSend}
-            onSendVoiceMessage={async (file, caption) => {
-              const formData = new FormData();
-              formData.append('files', file);
-              try {
-                const freshToken = await ensureFreshAccessToken();
-                const res = await apiFetch('/api/files/upload', {
-                  method: 'POST',
-                  headers: freshToken ? { Authorization: `Bearer ${freshToken}` } : undefined,
-                  body: formData,
-                });
-                const data = await res.json() as { files?: UploadedAttachment[]; error?: string };
-                if (res.ok && data.files && data.files.length > 0) {
-                  const attIds = data.files.map((a) => a.id);
-                  const optimisticId = `optimistic-${Date.now()}`;
-                  const clientConversationId = activeConversationId || crypto.randomUUID();
-                  const clientMessageId = crypto.randomUUID();
-                  pendingSendIdsRef.current.set(optimisticId, {
-                    clientConversationId,
-                    clientMessageId,
-                  });
-
-                  const optimisticUser: MessageItem = {
-                    id: optimisticId,
-                    conversationId: clientConversationId,
-                    role: 'user',
-                    content: caption.trim() || 'Voice message',
-                    attachments: data.files,
-                    providerId: null,
-                    modelId: null,
-                    grounding: [],
-                    generatedImages: [],
-                    createdAt: Date.now(),
-                  };
-                  setMessages((prev) => [...prev, optimisticUser]);
-                  setComposerText('');
-                  setPendingAttachments([]);
-                  setActiveView('chat');
-                  await streamRequest({
-                    conversationId: activeConversationId,
-                    clientConversationId,
-                    clientMessageId,
-                    content: caption.trim(),
-                    attachmentIds: attIds,
-                  });
-                } else {
-                  setErrorBanner(data.error || 'Voice message upload failed.');
-                }
-              } catch (err) {
-                setErrorBanner(err instanceof Error ? err.message : 'Voice message upload failed.');
-              }
-            }}
             onStop={handleStop}
             onOpenVoice={() => {
               unlockVoiceOutputContext();

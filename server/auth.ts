@@ -198,8 +198,15 @@ function isHttpsRequest(req: Request): boolean {
   return req.secure || proto.includes('https') || origin.startsWith('https://');
 }
 
+function isCrossSiteIframeRequest(req: Request): boolean {
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  const fetchDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
+  return fetchSite === 'cross-site' || fetchDest === 'iframe';
+}
+
 export function setRefreshCookie(req: Request, res: Response, cookieValue: string): void {
   const secure = isHttpsRequest(req);
+  const crossSite = isCrossSiteIframeRequest(req);
   const maxAgeSec = Math.floor(REFRESH_TOKEN_TTL_MS / 1000);
   const expires = new Date(Date.now() + REFRESH_TOKEN_TTL_MS).toUTCString();
   const attrs = [
@@ -208,26 +215,33 @@ export function setRefreshCookie(req: Request, res: Response, cookieValue: strin
     `Max-Age=${maxAgeSec}`,
     `Expires=${expires}`,
     'HttpOnly',
-    secure ? 'SameSite=None' : 'SameSite=Lax',
+    secure && crossSite ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (secure) {
-    attrs.push('Secure', 'Partitioned');
+    attrs.push('Secure');
+    if (crossSite) {
+      attrs.push('Partitioned');
+    }
   }
   res.append('Set-Cookie', attrs.join('; '));
 }
 
 export function clearRefreshCookie(req: Request, res: Response): void {
   const secure = isHttpsRequest(req);
+  const crossSite = isCrossSiteIframeRequest(req);
   const attrs = [
     `${REFRESH_COOKIE_NAME}=`,
     'Path=/',
     'Max-Age=0',
     'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
     'HttpOnly',
-    secure ? 'SameSite=None' : 'SameSite=Lax',
+    secure && crossSite ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (secure) {
-    attrs.push('Secure', 'Partitioned');
+    attrs.push('Secure');
+    if (crossSite) {
+      attrs.push('Partitioned');
+    }
   }
   res.append('Set-Cookie', attrs.join('; '));
 }

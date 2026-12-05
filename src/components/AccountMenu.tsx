@@ -52,7 +52,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
   const containerPosition =
     variant === 'sidebar-popover'
       ? 'absolute bottom-full left-2 w-[256px] mb-2 z-50 shadow-2xl'
-      : 'fixed top-[max(60px,calc(env(safe-area-inset-top)+54px))] right-3 w-[min(280px,calc(100vw-24px))] z-50 shadow-2xl';
+      : 'fixed top-[max(82px,calc(env(safe-area-inset-top)+72px))] right-3 w-[min(280px,calc(100vw-24px))] z-50 shadow-2xl';
 
   const surfaceClass = isLight
     ? 'bg-white/95 backdrop-blur-2xl border border-slate-200/90 shadow-2xl text-slate-900'

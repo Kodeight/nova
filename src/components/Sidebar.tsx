@@ -114,7 +114,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return projects.find((p) => p.id === projectId)?.name ?? null;
   };
 
-  const dividerClass = isLight ? 'border-slate-200/80' : 'border-white/[0.08]';
   const mutedText = isLight ? 'text-slate-500' : 'text-slate-400';
 
   const sidebarContent = (
@@ -126,7 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }`}
     >
       {/* Top Brand Row + Sidebar Toggle + New Chat Button */}
-      <div className="pt-[max(14px,calc(env(safe-area-inset-top)+8px))] pb-2.5 px-4 min-h-[56px] flex items-center justify-between gap-2 shrink-0">
+      <div className="pt-[max(26px,calc(env(safe-area-inset-top)+20px))] lg:pt-4 pb-2.5 px-4 min-h-[60px] flex items-center justify-between gap-2 shrink-0">
         <span
           className={`font-display text-[15px] font-bold tracking-widest px-1 ${
             isLight ? 'text-slate-900' : 'text-white'
@@ -228,9 +227,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Independent Scrollable Conversation History with Bottom Theme Fade */}
+      {/* Independent Scrollable Conversation History */}
       <div className="relative flex-1 min-h-0 flex flex-col">
-        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-7 space-y-4 nova-scroll">
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-2 space-y-4 nova-scroll">
           {conversations.length === 0 ? (
             <p className={`px-3 py-8 text-xs text-center ${mutedText}`}>
               {searchQuery ? 'No matching conversations' : 'No saved conversations yet'}
@@ -343,18 +342,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ))
           )}
         </div>
-        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 nova-bottom-fade" />
       </div>
 
       {/* Anchored Footer: Search History + Install PWA + My Account Row */}
-      <div
-        className={`relative px-3.5 pt-2.5 border-t ${dividerClass} space-y-2 pb-[max(18px,calc(env(safe-area-inset-bottom)+10px))] shrink-0`}
-        style={{
-          background: isLight
-            ? 'linear-gradient(to bottom, rgba(243,247,253,0.75) 0%, #f3f7fd 100%)'
-            : 'linear-gradient(to bottom, rgba(19,22,31,0.85) 0%, var(--nova-bg, #0B0D12) 100%)',
-        }}
-      >
+      <div className="relative px-3.5 pt-1.5 space-y-1.5 pb-[max(8px,env(safe-area-inset-bottom))] shrink-0">
         {/* Search History */}
         <div
           className={`flex items-center gap-2.5 px-3 h-10 rounded-xl border text-xs transition-colors ${
@@ -426,7 +417,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => setAccountMenuOpen((o) => !o)}
           aria-expanded={accountMenuOpen}
           aria-haspopup="menu"
-          className={`w-full min-h-[48px] px-3 py-2 rounded-xl flex items-center justify-between gap-3 text-left transition-colors cursor-pointer nova-focus-ring ${
+          className={`w-full min-h-[44px] px-3 py-1.5 rounded-xl flex items-center justify-between gap-3 text-left transition-colors cursor-pointer nova-focus-ring ${
             accountMenuOpen
               ? isLight
                 ? 'bg-slate-200/80 text-slate-950'
