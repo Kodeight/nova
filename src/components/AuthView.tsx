@@ -63,30 +63,26 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
 
   return (
     <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full nova-atmosphere-dark text-white overflow-y-auto nova-scroll flex flex-col justify-center items-center pt-[max(24px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))]">
-      {/* Animated Diagonal Lighter-Blue Atmospheric Glows */}
+      {/* Soft Diagonal Atmospheric Sheen */}
       <div
         aria-hidden="true"
-        className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(147,197,253,0.32)_0%,rgba(96,165,250,0.28)_28%,rgba(59,130,246,0.18)_54%,transparent_80%)] blur-3xl"
-      />
-      <div
-        aria-hidden="true"
-        className="nova-ambient-glow pointer-events-none fixed inset-x-0 -top-24 h-[60vh] bg-[radial-gradient(65%_72%_at_28%_18%,rgba(125,211,252,0.28),rgba(59,130,246,0.18)_45%,transparent_75%)] blur-2xl"
+        className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(30,58,138,0.28)_0%,rgba(37,99,235,0.16)_30%,rgba(30,64,175,0.06)_60%,transparent_85%)] blur-3xl"
       />
       <div aria-hidden="true" className="nova-grain fixed inset-0" />
 
       <div className="relative z-10 w-full max-w-md space-y-6 my-auto">
         <div className="text-center space-y-2 px-2">
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white">
             {mode === 'signin' ? 'Welcome back.' : 'Create your account.'}
           </h1>
-          <p className="text-sm text-white/70">
+          <p className="text-sm text-white">
             {mode === 'signin'
               ? 'Sign in to access your conversations and personal memory.'
               : 'Sign up to keep your chats, files, and memory synced.'}
           </p>
         </div>
 
-        <div className="rounded-2xl nova-panel p-6 sm:p-7 space-y-5 shadow-2xl">
+        <div className="rounded-2xl liquid-glass p-6 sm:p-7 space-y-5 shadow-2xl">
           {/* Mode Switcher */}
           <div className="grid grid-cols-2 p-1 rounded-xl bg-white/[0.04] border border-white/10">
             <button
@@ -97,8 +93,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               }}
               className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                 mode === 'signin'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white/15 text-white shadow-xs border border-white/20 backdrop-blur-md'
+                  : 'text-white/70 hover:text-white'
               }`}
             >
               Sign in
@@ -111,8 +107,8 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               }}
               className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                 mode === 'signup'
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-white/15 text-white shadow-xs border border-white/20 backdrop-blur-md'
+                  : 'text-white/70 hover:text-white'
               }`}
             >
               Sign up
@@ -122,7 +118,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'signup' && (
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">Name</label>
+                <label className="block text-xs font-medium text-white mb-1.5">Name</label>
                 <input
                   type="text"
                   required
@@ -136,7 +132,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             )}
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">Email</label>
+              <label className="block text-xs font-medium text-white mb-1.5">Email</label>
               <input
                 type="email"
                 required
@@ -149,7 +145,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+              <label className="block text-xs font-medium text-white mb-1.5">Password</label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
@@ -164,7 +160,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 <button
                   type="button"
                   onClick={() => setShowPassword((s) => !s)}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white cursor-pointer"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/70 hover:text-white cursor-pointer"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -181,7 +177,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full min-h-[46px] rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-[0.99] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-lg shadow-blue-600/20"
+              className="w-full min-h-[46px] rounded-xl liquid-glass border border-white/25 hover:bg-white/10 hover:border-white/40 active:scale-[0.99] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md shadow-black/25"
             >
               {loading ? (
                 <>

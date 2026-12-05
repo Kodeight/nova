@@ -51,25 +51,22 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
 
   const containerPosition =
     variant === 'sidebar-popover'
-      ? 'absolute bottom-full left-3 right-3 mb-2 z-50'
-      : 'fixed top-[max(60px,calc(env(safe-area-inset-top)+54px))] right-3 w-[min(280px,calc(100vw-24px))] z-50';
+      ? 'absolute bottom-full left-2 w-[256px] mb-2 z-50 shadow-2xl'
+      : 'fixed top-[max(60px,calc(env(safe-area-inset-top)+54px))] right-3 w-[min(280px,calc(100vw-24px))] z-50 shadow-2xl';
 
-  const surfaceClass = isLight
-    ? 'bg-white/95 border border-slate-200 text-slate-900 shadow-xl shadow-slate-900/10'
-    : 'bg-[#0E1320]/96 border border-white/12 text-slate-100 shadow-2xl shadow-black/60';
-
-  const rowHover = isLight ? 'hover:bg-slate-100' : 'hover:bg-white/[0.06]';
-  const dividerClass = isLight ? 'border-slate-200/80' : 'border-white/[0.08]';
+  const surfaceClass = isLight ? 'liquid-glass-subtle text-slate-950' : 'liquid-glass text-white';
+  const rowHover = isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/[0.08]';
+  const dividerClass = isLight ? 'border-slate-300/60' : 'border-white/[0.12]';
 
   return (
     <div
       ref={menuRef}
       role="menu"
       aria-label="My account"
-      className={`${containerPosition} rounded-2xl backdrop-blur-2xl overflow-hidden ${surfaceClass}`}
+      className={`${containerPosition} rounded-2xl overflow-hidden ${surfaceClass}`}
     >
       {/* Account Identity Header (Simple User icon, never a profile photo) */}
-      <div className={`px-4 py-3.5 border-b ${dividerClass} flex items-center gap-3`}>
+      <div className={`px-4 py-3.5 border-b ${dividerClass} flex items-center gap-3 text-left`}>
         <div
           className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
             isLight ? 'bg-slate-100 text-slate-700' : 'bg-white/[0.07] text-slate-200'
@@ -77,14 +74,14 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
         >
           <User className="w-[18px] h-[18px]" strokeWidth={1.75} />
         </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium truncate">{user.name}</p>
-          <p className="text-xs text-slate-500 truncate">{user.email}</p>
+        <div className="min-w-0 flex-1 text-left">
+          <p className="text-sm font-medium truncate text-white text-left">{user.name}</p>
+          <p className="text-xs text-white truncate text-left">{user.email}</p>
         </div>
       </div>
 
       {/* Navigation Items */}
-      <div className="p-1.5 space-y-0.5">
+      <div className="p-1.5 space-y-0.5 text-left">
         <button
           type="button"
           role="menuitem"
@@ -92,13 +89,13 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             onClose();
             onOpenSettings('account');
           }}
-          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer ${rowHover}`}
+          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left text-white ${rowHover}`}
         >
-          <span className="flex items-center gap-3">
-            <User className="w-4 h-4 text-slate-400 shrink-0" strokeWidth={1.75} />
-            <span>Account information</span>
+          <span className="flex items-center gap-3 text-left">
+            <User className="w-4 h-4 text-white shrink-0" strokeWidth={1.75} />
+            <span className="text-white text-left">Account information</span>
           </span>
-          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+          <ChevronRight className="w-4 h-4 text-white shrink-0" />
         </button>
 
         <button
@@ -108,13 +105,13 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             onClose();
             onOpenSettings('preferences');
           }}
-          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer ${rowHover}`}
+          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left text-white ${rowHover}`}
         >
-          <span className="flex items-center gap-3">
-            <Settings className="w-4 h-4 text-slate-400 shrink-0" strokeWidth={1.75} />
-            <span>Settings</span>
+          <span className="flex items-center gap-3 text-left">
+            <Settings className="w-4 h-4 text-white shrink-0" strokeWidth={1.75} />
+            <span className="text-white text-left">Settings</span>
           </span>
-          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+          <ChevronRight className="w-4 h-4 text-white shrink-0" />
         </button>
 
         <button
@@ -124,13 +121,13 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             onClose();
             onOpenMemory();
           }}
-          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer ${rowHover}`}
+          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left text-white ${rowHover}`}
         >
-          <span className="flex items-center gap-3">
-            <Brain className="w-4 h-4 text-slate-400 shrink-0" strokeWidth={1.75} />
-            <span>Memory & personalization</span>
+          <span className="flex items-center gap-3 text-left">
+            <Brain className="w-4 h-4 text-white shrink-0" strokeWidth={1.75} />
+            <span className="text-white text-left">Memory & personalization</span>
           </span>
-          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+          <ChevronRight className="w-4 h-4 text-white shrink-0" />
         </button>
       </div>
 

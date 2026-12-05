@@ -9,6 +9,7 @@ import {
   FolderArchive,
   Pencil,
   RotateCcw,
+  Sparkles,
   Volume2,
   VolumeX,
   X,
@@ -244,8 +245,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             <div className="flex items-start gap-3.5">
               <div
                 aria-hidden="true"
-                className="w-6 h-6 rounded-full shrink-0 mt-1 bg-[radial-gradient(circle_at_35%_35%,#93c5fd,#2563eb_65%,#0f172a)] border border-white/15"
-              />
+                className={`w-6 h-6 rounded-lg shrink-0 mt-0.5 flex items-center justify-center ${
+                  isLight
+                    ? 'bg-slate-200/80 text-slate-700 border border-slate-300'
+                    : 'bg-white/[0.08] text-white/80 border border-white/15'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" strokeWidth={1.8} />
+              </div>
 
               <div className="min-w-0 flex-1 space-y-3">
                 <MarkdownMessage content={msg.content} isLight={isLight} />
@@ -356,8 +363,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         <div className="flex items-start gap-3.5">
           <div
             aria-hidden="true"
-            className="w-6 h-6 rounded-full shrink-0 mt-1 bg-[radial-gradient(circle_at_35%_35%,#93c5fd,#2563eb_65%,#0f172a)] border border-blue-400/50 animate-pulse"
-          />
+            className={`w-6 h-6 rounded-lg shrink-0 mt-0.5 flex items-center justify-center ${
+              isLight
+                ? 'bg-slate-200/80 text-slate-700 border border-slate-300'
+                : 'bg-white/[0.08] text-white border border-white/20'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 animate-pulse" strokeWidth={1.8} />
+          </div>
           <div className="min-w-0 flex-1 space-y-2">
             {streamingText ? (
               <MarkdownMessage content={streamingText} isLight={isLight} />

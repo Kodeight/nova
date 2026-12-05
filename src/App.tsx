@@ -7,7 +7,6 @@ import {
   Loader2,
   Mail,
   Menu,
-  PanelLeft,
   SquarePen,
   User,
 } from 'lucide-react';
@@ -72,28 +71,28 @@ const SUGGESTIONS = [
   {
     label: 'Draft an email',
     prompt: 'Help me write a clear, concise email about ',
-    icon: <Mail className="w-4 h-4 text-blue-400 shrink-0" />,
+    icon: <Mail className="w-4 h-4 text-white shrink-0" />,
   },
   {
     label: 'Review or debug code',
     prompt: 'Help me review and improve this code: ',
-    icon: <Code2 className="w-4 h-4 text-sky-400 shrink-0" />,
+    icon: <Code2 className="w-4 h-4 text-white shrink-0" />,
   },
   {
     label: 'Analyze a file or dataset',
     prompt: 'Analyze the key insights and patterns in ',
-    icon: <FileSpreadsheet className="w-4 h-4 text-indigo-400 shrink-0" />,
+    icon: <FileSpreadsheet className="w-4 h-4 text-white shrink-0" />,
   },
   {
     label: 'Research a topic',
     prompt: 'Research and summarize the latest facts on ',
-    icon: <Compass className="w-4 h-4 text-blue-300 shrink-0" />,
+    icon: <Compass className="w-4 h-4 text-white shrink-0" />,
   },
   {
     label: 'Generate an image',
     action: 'create' as const,
     prompt: '',
-    icon: <ImagePlus className="w-4 h-4 text-sky-300 shrink-0" />,
+    icon: <ImagePlus className="w-4 h-4 text-white shrink-0" />,
   },
 ];
 
@@ -953,17 +952,9 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full nova-atmosphere-dark text-white flex flex-col items-center justify-center p-6">
-        <div
-          aria-hidden="true"
-          className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(147,197,253,0.3)_0%,rgba(96,165,250,0.26)_28%,rgba(59,130,246,0.16)_54%,transparent_80%)] blur-3xl"
-        />
-        <div className="relative z-10 flex flex-col items-center gap-4">
-          <div
-            aria-hidden="true"
-            className="w-10 h-10 rounded-full bg-[radial-gradient(circle_at_35%_35%,#93c5fd,#2563eb_65%,#0f172a)] border border-blue-400/50 animate-pulse"
-          />
-          <Loader2 className="w-5 h-5 text-blue-300 animate-spin" />
+      <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full bg-[#030408] text-white flex flex-col items-center justify-center p-6">
+        <div className="relative z-10 flex flex-col items-center gap-3">
+          <Loader2 className="w-6 h-6 text-white/70 animate-spin" />
         </div>
       </div>
     );
@@ -995,12 +986,16 @@ export default function App() {
   }
 
   const isLight = settings.theme === 'light';
+  const hasStartedConversation = activeView === 'chat' && (messages.length > 0 || isStreaming);
+
   const atmosphereClass =
     settings.theme === 'light'
       ? 'nova-atmosphere-light text-slate-900'
-      : settings.theme === 'midnight'
-        ? 'nova-atmosphere-midnight text-white'
-        : 'nova-atmosphere-dark text-white';
+      : hasStartedConversation
+        ? 'nova-atmosphere-black text-white'
+        : settings.theme === 'midnight'
+          ? 'nova-atmosphere-midnight text-white'
+          : 'nova-atmosphere-dark text-white';
 
   const displayName = settings.userName.trim() || authUser.name.trim();
   const greetingHeading = displayName ? `Hello, ${displayName}.` : 'Hello.';
@@ -1025,19 +1020,18 @@ export default function App() {
         }
       }}
     >
-      {/* Animated Diagonal Blue Glows (Lighter Sky/Azure Shades + Royal Blue + Grain) */}
-      {settings.theme !== 'light' && (
+      {/* Soft Diagonal Blue Atmospheric Sheen (only when NOT in active conversation and theme is dark) */}
+      {!isLight && !hasStartedConversation && (
         <>
           <div
             aria-hidden="true"
-            className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(147,197,253,0.3)_0%,rgba(96,165,250,0.28)_28%,rgba(59,130,246,0.18)_54%,transparent_80%)] blur-3xl"
-          />
-          <div
-            aria-hidden="true"
-            className="nova-ambient-glow pointer-events-none fixed inset-x-0 -top-24 h-[60vh] bg-[radial-gradient(65%_72%_at_28%_18%,rgba(125,211,252,0.26),rgba(59,130,246,0.18)_45%,transparent_75%)] blur-2xl"
+            className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(30,58,138,0.28)_0%,rgba(37,99,235,0.16)_30%,rgba(30,64,175,0.06)_60%,transparent_85%)] blur-3xl"
           />
           <div aria-hidden="true" className="nova-grain fixed inset-0" />
         </>
+      )}
+      {!isLight && hasStartedConversation && (
+        <div aria-hidden="true" className="nova-grain fixed inset-0 opacity-40 pointer-events-none" />
       )}
 
       {/* Drag & Drop Upload Overlay */}
@@ -1108,32 +1102,6 @@ export default function App() {
                 <Menu className="w-5 h-5" />
               </button>
 
-              {desktopSidebarCollapsed && (
-                <div className="hidden lg:flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setDesktopSidebarCollapsed(false)}
-                    className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                      isLight ? 'hover:bg-slate-900/5 text-slate-700' : 'hover:bg-white/8 text-slate-300'
-                    }`}
-                    aria-label="Expand sidebar"
-                    title="Expand sidebar"
-                  >
-                    <PanelLeft className="w-[18px] h-[18px]" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleNewConversation}
-                    className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                      isLight ? 'hover:bg-slate-900/5 text-slate-700' : 'hover:bg-white/8 text-slate-300'
-                    }`}
-                    aria-label="New chat"
-                    title="New chat"
-                  >
-                    <SquarePen className="w-[18px] h-[18px]" />
-                  </button>
-                </div>
-              )}
 
               {activeProjectId && activeView === 'chat' && (
                 <span
@@ -1334,16 +1302,16 @@ export default function App() {
                           setComposerText(s.prompt);
                         }
                       }}
-                      className={`group flex items-center gap-3 px-1.5 py-2.5 text-left text-sm font-medium transition-all cursor-pointer active:opacity-60 ${
+                      className={`group flex items-center gap-3 px-2 py-2.5 text-left text-sm font-medium transition-all cursor-pointer active:opacity-70 ${
                         isLight
-                          ? 'text-slate-600 hover:text-slate-950'
-                          : 'text-slate-300/90 hover:text-white'
+                          ? 'text-slate-700 hover:text-slate-950'
+                          : 'text-white hover:text-white'
                       }`}
                     >
-                      <span className="shrink-0 opacity-85 group-hover:opacity-100 transition-opacity">
+                      <span className="shrink-0 text-white transition-opacity">
                         {s.icon}
                       </span>
-                      <span>{s.label}</span>
+                      <span className="text-white">{s.label}</span>
                     </button>
                   ))}
                 </div>

@@ -43,60 +43,65 @@
   }
 }
 
-/* Animated Diagonal Blue Atmosphere (blending lighter sky/azure shades with deep royal blue & black) */
+/* Soft, Dark Diagonal Blue Atmosphere (stays strictly dark, subtle, and diagonal) */
 @keyframes nova-diagonal-flow {
   0%, 100% {
-    background-position: 0% 0%, 15% 10%, 85% 20%, 0% 0%;
+    background-position: 0% 0%, 0% 0%;
   }
   50% {
-    background-position: 85% 65%, 75% 45%, 25% 65%, 100% 100%;
+    background-position: 14% 10%, 0% 0%;
   }
 }
 
 @keyframes nova-diagonal-ribbon {
   0%, 100% {
-    transform: translate3d(-4%, -3%, 0) rotate(-14deg) scale(1);
-    opacity: 0.78;
+    transform: translate3d(-3%, -2%, 0) rotate(-14deg) scale(1);
+    opacity: 0.35;
   }
   50% {
-    transform: translate3d(5%, 4%, 0) rotate(-10deg) scale(1.08);
-    opacity: 1;
+    transform: translate3d(3%, 2%, 0) rotate(-12deg) scale(1.03);
+    opacity: 0.45;
   }
 }
 
 .nova-atmosphere-dark {
-  background-color: #05070c;
+  background-color: #030408;
   background-image:
     linear-gradient(
       135deg,
-      rgba(125, 195, 255, 0.34) 0%,
-      rgba(96, 165, 250, 0.44) 16%,
-      rgba(37, 99, 235, 0.42) 34%,
-      rgba(15, 38, 92, 0.24) 56%,
-      rgba(5, 7, 12, 0.96) 78%,
-      #05070c 100%
+      rgba(30, 64, 175, 0.18) 0%,
+      rgba(37, 99, 235, 0.12) 18%,
+      rgba(15, 23, 42, 0.14) 42%,
+      rgba(3, 4, 8, 0.96) 72%,
+      #030408 100%
     ),
-    radial-gradient(85% 58% at 14% 8%, rgba(147, 197, 253, 0.38) 0%, rgba(59, 130, 246, 0.16) 46%, rgba(5, 7, 12, 0) 82%),
-    radial-gradient(75% 54% at 86% 24%, rgba(96, 165, 250, 0.32) 0%, rgba(29, 78, 216, 0.14) 50%, rgba(5, 7, 12, 0) 84%),
-    linear-gradient(135deg, #0b1f4d 0%, #07122b 38%, #050811 70%, #05070c 100%);
-  background-size: 200% 200%, 160% 160%, 160% 160%, 180% 180%;
-  animation: nova-diagonal-flow 20s ease-in-out infinite;
+    linear-gradient(
+      135deg,
+      rgba(15, 28, 64, 0.24) 0%,
+      rgba(7, 12, 28, 0.6) 46%,
+      #030408 100%
+    );
+  background-size: 130% 130%, 100% 100%;
+  animation: nova-diagonal-flow 26s ease-in-out infinite;
+}
+
+.nova-atmosphere-black {
+  background-color: #030407;
+  background-image: none;
 }
 
 .nova-atmosphere-midnight {
-  background-color: #030407;
+  background-color: #020306;
   background-image:
     linear-gradient(
       135deg,
-      rgba(96, 165, 250, 0.22) 0%,
-      rgba(37, 99, 235, 0.24) 24%,
-      rgba(12, 29, 76, 0.16) 52%,
-      rgba(3, 4, 7, 0.96) 80%,
-      #030407 100%
-    ),
-    linear-gradient(135deg, #060d20 0%, #030407 62%, #030407 100%);
-  background-size: 190% 190%, 160% 160%;
-  animation: nova-diagonal-flow 24s ease-in-out infinite;
+      rgba(30, 58, 138, 0.14) 0%,
+      rgba(15, 23, 42, 0.15) 32%,
+      rgba(2, 3, 6, 0.98) 75%,
+      #020306 100%
+    );
+  background-size: 130% 130%;
+  animation: nova-diagonal-flow 28s ease-in-out infinite;
 }
 
 .nova-atmosphere-light {
@@ -104,37 +109,17 @@
   background-image:
     linear-gradient(
       135deg,
-      rgba(147, 197, 253, 0.42) 0%,
-      rgba(96, 165, 250, 0.26) 28%,
-      rgba(219, 234, 254, 0.48) 56%,
+      rgba(147, 197, 253, 0.32) 0%,
+      rgba(96, 165, 250, 0.18) 28%,
+      rgba(219, 234, 254, 0.35) 56%,
       #f8fafc 100%
-    ),
-    radial-gradient(78% 48% at 15% 10%, rgba(59, 130, 246, 0.22) 0%, rgba(244, 247, 252, 0) 78%),
-    radial-gradient(70% 42% at 85% 22%, rgba(125, 211, 252, 0.24) 0%, rgba(244, 247, 252, 0) 78%),
-    linear-gradient(135deg, #dbeafe 0%, #eff6ff 52%, #f8fafc 100%);
-  background-size: 200% 200%, 160% 160%, 160% 160%, 180% 180%;
-  animation: nova-diagonal-flow 20s ease-in-out infinite;
-}
-
-/* Diagonal luminous lighter-blue ambient drift */
-@keyframes nova-drift {
-  0%, 100% {
-    transform: translate3d(-4%, -2%, 0) scale(1);
-    opacity: 0.85;
-  }
-  50% {
-    transform: translate3d(5%, 4%, 0) scale(1.08);
-    opacity: 1;
-  }
-}
-
-.nova-ambient-glow {
-  animation: nova-drift 15s ease-in-out infinite;
-  will-change: transform, opacity;
+    );
+  background-size: 130% 130%;
+  animation: nova-diagonal-flow 24s ease-in-out infinite;
 }
 
 .nova-diagonal-sheen {
-  animation: nova-diagonal-ribbon 18s ease-in-out infinite;
+  animation: nova-diagonal-ribbon 22s ease-in-out infinite;
   will-change: transform, opacity;
 }
 
@@ -150,7 +135,6 @@
   .nova-atmosphere-dark,
   .nova-atmosphere-midnight,
   .nova-atmosphere-light,
-  .nova-ambient-glow,
   .nova-diagonal-sheen {
     animation: none !important;
   }

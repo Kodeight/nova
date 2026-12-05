@@ -44,11 +44,7 @@ export const ReconnectionScreen: React.FC<ReconnectionScreenProps> = ({
         <>
           <div
             aria-hidden="true"
-            className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(147,197,253,0.32)_0%,rgba(96,165,250,0.28)_28%,rgba(59,130,246,0.18)_54%,transparent_80%)] blur-3xl"
-          />
-          <div
-            aria-hidden="true"
-            className="nova-ambient-glow pointer-events-none fixed inset-x-0 -top-24 h-[60vh] bg-[radial-gradient(65%_72%_at_28%_18%,rgba(125,211,252,0.28),rgba(59,130,246,0.18)_45%,transparent_75%)] blur-2xl"
+            className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(30,58,138,0.28)_0%,rgba(37,99,235,0.16)_30%,rgba(30,64,175,0.06)_60%,transparent_85%)] blur-3xl"
           />
           <div aria-hidden="true" className="nova-grain fixed inset-0" />
         </>
