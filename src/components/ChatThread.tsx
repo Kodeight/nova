@@ -181,7 +181,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               )}
 
               {isEditing ? (
-                <div className="w-full max-w-xl rounded-[36px] liquid-glass border-blue-500/40 p-4 sm:p-5">
+                <div className="w-full max-w-xl rounded-[28px] liquid-glass p-4 sm:p-5">
                   <textarea
                     value={editDraft}
                     onChange={(e) => setEditDraft(e.target.value)}
@@ -373,12 +373,12 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
       {/* Error State Banner */}
       {errorBanner && !isStreaming && (
-        <div className="rounded-[50px] liquid-glass border-rose-500/30 bg-rose-950/35 px-5 py-3.5 text-sm text-rose-200 flex items-center justify-between gap-3">
+        <div className="rounded-2xl nova-error-box px-4 py-3 text-sm flex items-center justify-between gap-3">
           <p className="leading-relaxed">{errorBanner}</p>
           <button
             type="button"
             onClick={onRetryLast}
-            className="shrink-0 px-4 py-1.5 rounded-[50px] bg-rose-500/20 hover:bg-rose-500/30 text-xs font-medium text-rose-100 transition-colors cursor-pointer whitespace-nowrap"
+            className="shrink-0 px-3.5 py-1.5 rounded-xl nova-btn-destructive text-xs font-medium cursor-pointer whitespace-nowrap"
           >
             Retry
           </button>

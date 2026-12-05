@@ -8,16 +8,17 @@ import {
   Mail,
   Menu,
   PanelLeft,
-  RefreshCw,
-  Settings as SettingsIcon,
   SquarePen,
+  User,
 } from 'lucide-react';
+import { AccountMenu } from './components/AccountMenu';
 import { AuthView } from './components/AuthView';
 import { ChatThread } from './components/ChatThread';
 import { Composer } from './components/Composer';
 import { CreateImageView } from './components/CreateImageView';
 import { MemoryView } from './components/MemoryView';
 import { ProjectsView } from './components/ProjectsView';
+import { ReconnectionScreen } from './components/ReconnectionScreen';
 import { SettingsView } from './components/SettingsView';
 import { Sidebar } from './components/Sidebar';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
@@ -34,7 +35,9 @@ import {
 } from './lib/authClient';
 import {
   probeServerHealth,
+  probeServerHealthDetailed,
   ReconnectionManager,
+  type ConnectionFailureReason,
   type ConnectionSnapshot,
 } from './lib/connectionManager';
 import { unlockVoiceOutputContext } from './lib/voiceAudio';
@@ -47,6 +50,7 @@ import type {
   MessageItem,
   NovaSettings,
   ProjectItem,
+  SettingsSection,
   UploadedAttachment,
 } from './types';
 
@@ -60,6 +64,8 @@ const DEFAULT_SETTINGS: NovaSettings = {
   speechSpeed: 1.0,
   enableWebSearch: true,
   enableMemoryExtraction: true,
+  enableNotifications: true,
+  responseStyle: 'balanced',
 };
 
 const SUGGESTIONS = [
@@ -103,20 +109,28 @@ export default function App() {
     attempt: 0,
     lastError: null,
     nextRetryAt: null,
+    isRetrying: false,
+    reason: null,
   });
   const [bgConn, setBgConn] = useState<ConnectionSnapshot>({
     status: 'connected',
     attempt: 0,
     lastError: null,
     nextRetryAt: null,
+    isRetrying: false,
+    reason: null,
   });
+  const [bootFailureReason, setBootFailureReason] = useState<ConnectionFailureReason | null>(null);
 
   const [activeView, setActiveView] = useState<ActiveView>('chat');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('preferences');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
 
   const [settings, setSettings] = useState<NovaSettings>(DEFAULT_SETTINGS);
   const [imageCap, setImageCap] = useState<{ available: boolean }>({ available: true });
+  const [voiceLiveWebSocket, setVoiceLiveWebSocket] = useState<boolean>(true);
 
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -216,21 +230,27 @@ export default function App() {
     }
   }, []);
 
-  const attemptBootRestore = useCallback(async (): Promise<boolean> => {
+  const attemptBootRestore = useCallback(async (): Promise<{
+    ok: boolean;
+    reason?: ConnectionFailureReason;
+  }> => {
     try {
       const result = await restoreSessionOnBoot();
       if (result.status === 'authenticated') {
         setAuthUser(result.session.user);
         setBootNetworkError(false);
-        return true;
+        setBootFailureReason(null);
+        return { ok: true };
       }
       if (result.status === 'unauthenticated') {
         setAuthUser(null);
         setBootNetworkError(false);
-        return true;
+        setBootFailureReason(null);
+        return { ok: true };
       }
+      setBootFailureReason(result.reason ?? 'network_error');
       setBootNetworkError(true);
-      return false;
+      return { ok: false, reason: result.reason ?? 'network_error' };
     } finally {
       setAuthChecking(false);
     }
@@ -243,13 +263,19 @@ export default function App() {
   useEffect(() => {
     const manager = new ReconnectionManager({
       onAttempt: async () => {
-        const healthy = await probeServerHealth(5000);
-        if (!healthy) return false;
+        const probe = await probeServerHealthDetailed(5000);
+        if (!probe.ok) {
+          return {
+            ok: false,
+            reason: probe.reason ?? 'network_error',
+          };
+        }
         return attemptBootRestore();
       },
       onStateChange: setBootConn,
       backoff: { baseMs: 900, maxMs: 18_000, factor: 2, jitterRatio: 0.25 },
       errorThresholdAttempts: 3,
+      maxAutoRetries: 6,
     });
     bootReconnRef.current = manager;
     return () => {
@@ -260,11 +286,11 @@ export default function App() {
 
   useEffect(() => {
     if (bootNetworkError && !authUser) {
-      bootReconnRef.current?.start('Waiting for connection to restore your session without signing you out.');
+      bootReconnRef.current?.start(undefined, bootFailureReason ?? undefined);
     } else {
       bootReconnRef.current?.stop();
     }
-  }, [bootNetworkError, authUser]);
+  }, [bootNetworkError, authUser, bootFailureReason]);
 
   useEffect(() => {
     const unsubUpdate = subscribeSessionUpdated((session) => {
@@ -281,9 +307,37 @@ export default function App() {
   }, [clearAuthState]);
 
   const handleSignOut = useCallback(async () => {
+    setMobileAccountOpen(false);
     clearAuthState();
     await signOutExplicitly();
   }, [clearAuthState]);
+
+  const handleAccountDeleted = useCallback(() => {
+    setMobileAccountOpen(false);
+    clearAuthState();
+  }, [clearAuthState]);
+
+  const openSettings = useCallback((section: SettingsSection = 'preferences') => {
+    setSettingsSection(section);
+    setActiveView('settings');
+    setMobileAccountOpen(false);
+    setMobileMenuOpen(false);
+  }, []);
+
+  // Keep consistent brand page title across all routes/views
+  useEffect(() => {
+    document.title = 'Nova — Your Personal AI Assistant';
+  }, [activeView, activeConversationId]);
+
+  // Close mobile account dropdown on view switch or Escape
+  useEffect(() => {
+    if (!mobileAccountOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileAccountOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileAccountOpen]);
 
   // Sync theme class and browser/PWA status-bar theme-color
   useEffect(() => {
@@ -336,9 +390,13 @@ export default function App() {
       if (pRes.ok) {
         const pData = (await pRes.json()) as {
           imageGeneration: { available: boolean };
+          voiceLiveWebSocket?: boolean;
         };
         if (pData.imageGeneration) {
           setImageCap({ available: Boolean(pData.imageGeneration.available) });
+        }
+        if (typeof pData.voiceLiveWebSocket === 'boolean') {
+          setVoiceLiveWebSocket(pData.voiceLiveWebSocket);
         }
       }
     } catch {
@@ -912,48 +970,15 @@ export default function App() {
   }
 
   if (bootNetworkError && !authUser) {
-    const isOfflineState = !isOnline || bootConn.status === 'offline';
-    const isRepeatedFailure = bootConn.status === 'error';
-    const statusTitle = isOfflineState
-      ? 'You’re offline'
-      : bootConn.status === 'reconnecting'
-        ? 'Reconnecting…'
-        : 'Connection delayed';
-    const statusDetail = isOfflineState
-      ? 'Waiting for your internet connection to restore your session without signing you out.'
-      : isRepeatedFailure
-        ? bootConn.lastError ||
-          'Still unable to reach NOVA servers. Retrying automatically with backoff while preserving your session.'
-        : bootConn.attempt > 1
-          ? `Restoring your session automatically (attempt ${bootConn.attempt})…`
-          : 'Waiting for connection to restore your session without signing you out.';
-
     return (
-      <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full nova-atmosphere-dark text-white flex flex-col items-center justify-center p-6">
-        <div
-          aria-hidden="true"
-          className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(147,197,253,0.3)_0%,rgba(96,165,250,0.26)_28%,rgba(59,130,246,0.16)_54%,transparent_80%)] blur-3xl"
-        />
-        <div className="relative z-10 rounded-[50px] liquid-glass px-8 py-7 max-w-sm w-full text-center space-y-4">
-          <div className="flex items-center justify-center gap-2">
-            {bootConn.status === 'reconnecting' && (
-              <Loader2 className="w-4 h-4 text-blue-300 animate-spin shrink-0" />
-            )}
-            <p className="font-display text-lg font-semibold">{statusTitle}</p>
-          </div>
-          <p className="text-xs text-slate-300 leading-relaxed">{statusDetail}</p>
-          <button
-            type="button"
-            onClick={() => {
-              bootReconnRef.current?.retryNow();
-            }}
-            className="min-h-[44px] px-6 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
-          >
-            <RefreshCw className={`w-4 h-4 ${bootConn.status === 'reconnecting' ? 'animate-spin' : ''}`} />
-            <span>Retry connection</span>
-          </button>
-        </div>
-      </div>
+      <ReconnectionScreen
+        connection={bootConn}
+        isOnline={isOnline}
+        isLight={settings.theme === 'light'}
+        onRetry={() => {
+          bootReconnRef.current?.retryNow();
+        }}
+      />
     );
   }
 
@@ -1018,7 +1043,7 @@ export default function App() {
       {/* Drag & Drop Upload Overlay */}
       {isDragging && (
         <div className="fixed inset-0 z-50 bg-blue-950/75 backdrop-blur-sm border-2 border-dashed border-blue-400/60 flex items-center justify-center p-6 pointer-events-none">
-          <div className="text-center space-y-2 rounded-[50px] liquid-glass px-8 py-6">
+          <div className="text-center space-y-2 rounded-2xl nova-panel px-8 py-6 shadow-xl">
             <p className="font-display text-xl font-semibold text-white">Drop files to analyze</p>
             <p className="text-sm text-blue-200">
               Documents, code, spreadsheets, images, videos, audio, or archives
@@ -1034,8 +1059,10 @@ export default function App() {
         openMobile={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         desktopCollapsed={desktopSidebarCollapsed}
+        onToggleDesktopCollapsed={() => setDesktopSidebarCollapsed((c) => !c)}
         activeView={activeView}
         onSelectView={setActiveView}
+        onOpenSettings={openSettings}
         conversations={conversations}
         activeConversationId={activeConversationId}
         onSelectConversation={(id) => setActiveConversationId(id)}
@@ -1065,62 +1092,111 @@ export default function App() {
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative z-10">
-        {/* Minimal Navigation Row (status-bar / Dynamic Island safe) */}
-        <header className="pt-[max(8px,env(safe-area-inset-top))] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shrink-0">
+        {/* Minimal Navigation Header (No separate Settings icon; Account access on mobile) */}
+        <header className="pt-[max(8px,env(safe-area-inset-top))] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shrink-0 relative z-30">
           <div className="h-13 sm:h-14 px-3 sm:px-5 flex items-center justify-between gap-4">
-            {/* Left: Menu / Sidebar Toggle */}
-            <div className="flex items-center gap-2 min-w-0">
+            {/* Left: Mobile drawer trigger / Desktop collapsed expand & quick new chat */}
+            <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className={`lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[50px] transition-colors cursor-pointer ${
-                  isLight ? 'hover:bg-black/5 text-slate-800' : 'hover:bg-white/8 text-white'
+                className={`lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  isLight ? 'hover:bg-slate-900/5 text-slate-800' : 'hover:bg-white/8 text-white'
                 }`}
                 aria-label="Open menu"
               >
                 <Menu className="w-5 h-5" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => setDesktopSidebarCollapsed((c) => !c)}
-                className={`hidden lg:flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[50px] transition-colors cursor-pointer ${
-                  isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/8 text-slate-300'
-                }`}
-                aria-label="Toggle sidebar"
-              >
-                <PanelLeft className="w-5 h-5" />
-              </button>
+              {desktopSidebarCollapsed && (
+                <div className="hidden lg:flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDesktopSidebarCollapsed(false)}
+                    className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      isLight ? 'hover:bg-slate-900/5 text-slate-700' : 'hover:bg-white/8 text-slate-300'
+                    }`}
+                    aria-label="Expand sidebar"
+                    title="Expand sidebar"
+                  >
+                    <PanelLeft className="w-[18px] h-[18px]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleNewConversation}
+                    className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      isLight ? 'hover:bg-slate-900/5 text-slate-700' : 'hover:bg-white/8 text-slate-300'
+                    }`}
+                    aria-label="New chat"
+                    title="New chat"
+                  >
+                    <SquarePen className="w-[18px] h-[18px]" />
+                  </button>
+                </div>
+              )}
+
+              {activeProjectId && activeView === 'chat' && (
+                <span
+                  className={`hidden sm:inline-block truncate text-xs font-medium pl-1 ${
+                    isLight ? 'text-slate-500' : 'text-slate-400'
+                  }`}
+                >
+                  {projects.find((p) => p.id === activeProjectId)?.name}
+                </span>
+              )}
             </div>
 
-            {/* Right: New Chat / Settings */}
-            <div className="flex items-center gap-1.5 shrink-0">
-
+            {/* Right: Mobile Quick New Chat + Mobile Account Icon (No Settings icon) */}
+            <div className="flex items-center gap-1 shrink-0 relative">
               {messages.length > 0 && activeView === 'chat' && (
                 <button
                   type="button"
                   onClick={handleNewConversation}
-                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[50px] transition-colors cursor-pointer ${
-                    isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/8 text-slate-200'
+                  className={`lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                    isLight ? 'hover:bg-slate-900/5 text-slate-700' : 'hover:bg-white/8 text-slate-200'
                   }`}
-                  aria-label="New conversation"
-                  title="New conversation"
+                  aria-label="New chat"
+                  title="New chat"
                 >
                   <SquarePen className="w-[18px] h-[18px]" />
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => setActiveView(activeView === 'settings' ? 'chat' : 'settings')}
-                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[50px] transition-colors cursor-pointer ${
-                  isLight ? 'hover:bg-black/5 text-slate-700' : 'hover:bg-white/8 text-slate-200'
-                }`}
-                aria-label="Settings"
-                title="Settings"
-              >
-                <SettingsIcon className="w-[18px] h-[18px]" />
-              </button>
+              <div className="lg:hidden relative">
+                <button
+                  type="button"
+                  onClick={() => setMobileAccountOpen((o) => !o)}
+                  aria-expanded={mobileAccountOpen}
+                  aria-haspopup="menu"
+                  aria-label="My account"
+                  title="My account"
+                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                    mobileAccountOpen
+                      ? isLight
+                        ? 'bg-slate-900/8 text-slate-900'
+                        : 'bg-white/10 text-white'
+                      : isLight
+                        ? 'hover:bg-slate-900/5 text-slate-700'
+                        : 'hover:bg-white/8 text-slate-200'
+                  }`}
+                >
+                  <User className="w-[19px] h-[19px]" />
+                </button>
+
+                <AccountMenu
+                  open={mobileAccountOpen}
+                  variant="mobile-dropdown"
+                  user={authUser}
+                  isLight={isLight}
+                  onOpenSettings={(section) => openSettings(section || 'preferences')}
+                  onOpenMemory={() => {
+                    setMobileAccountOpen(false);
+                    setActiveView('memory');
+                  }}
+                  onSignOut={handleSignOut}
+                  onClose={() => setMobileAccountOpen(false)}
+                />
+              </div>
             </div>
           </div>
         </header>
@@ -1203,6 +1279,9 @@ export default function App() {
           {activeView === 'settings' && (
             <SettingsView
               user={authUser}
+              initialSection={settingsSection}
+              onUserUpdated={(updatedUser) => setAuthUser(updatedUser)}
+              onAccountDeleted={handleAccountDeleted}
               onSignOut={handleSignOut}
               settings={settings}
               onUpdateSettings={async (patch) => {
@@ -1220,14 +1299,15 @@ export default function App() {
                 await loadConversations();
               }}
               onOpenMemory={() => setActiveView('memory')}
+              onBackToChat={() => setActiveView('chat')}
               isLight={isLight}
             />
           )}
 
           {activeView === 'chat' && showEmptyHome && (
-            <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1.25rem,5dvh,4rem)] pb-3">
+            <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1.5rem,7dvh,4.5rem)] pb-2">
               {/* Welcoming Greeting */}
-              <div className="space-y-2 text-center sm:text-left max-w-xl mx-auto sm:mx-0">
+              <div className="space-y-2 text-left max-w-xl">
                 <h1 className="font-display text-[clamp(1.75rem,4.5vw,2.35rem)] font-semibold tracking-tight text-balance leading-[1.15]">
                   {greetingHeading}
                   <br />
@@ -1238,30 +1318,36 @@ export default function App() {
               </div>
 
               {/* Generous Open Atmospheric Space */}
-              <div className="flex-1 min-h-[48px]" />
+              <div className="flex-1 min-h-[32px]" />
 
-              {/* Contextual Unobtrusive Suggestions (50px rounded) */}
-              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 pb-3">
-                {SUGGESTIONS.map((s) => (
-                  <button
-                    key={s.label}
-                    type="button"
-                    onClick={() => {
-                      if (s.action === 'create') {
-                        setActiveView('create');
-                      } else {
-                        setComposerText(s.prompt);
-                      }
-                    }}
-                    className={`min-h-[44px] px-5 py-2 rounded-[50px] liquid-glass-subtle text-[13px] font-medium inline-flex items-center gap-2 transition-all hover:brightness-110 cursor-pointer whitespace-nowrap ${
-                      isLight ? 'text-slate-700' : 'text-slate-200'
-                    }`}
-                  >
-                    {s.icon}
-                    <span>{s.label}</span>
-                  </button>
-                ))}
-              </div>
+              {/* Gemini-Inspired Minimalist Text-Only Suggestions (Disappear when typing) */}
+              {composerText.length === 0 && pendingAttachments.length === 0 && (
+                <div className="flex flex-col items-start gap-0.5 pb-2 max-w-md w-full">
+                  {SUGGESTIONS.map((s) => (
+                    <button
+                      key={s.label}
+                      type="button"
+                      onClick={() => {
+                        if (s.action === 'create') {
+                          setActiveView('create');
+                        } else {
+                          setComposerText(s.prompt);
+                        }
+                      }}
+                      className={`group flex items-center gap-3 px-1.5 py-2.5 text-left text-sm font-medium transition-all cursor-pointer active:opacity-60 ${
+                        isLight
+                          ? 'text-slate-600 hover:text-slate-950'
+                          : 'text-slate-300/90 hover:text-white'
+                      }`}
+                    >
+                      <span className="shrink-0 opacity-85 group-hover:opacity-100 transition-opacity">
+                        {s.icon}
+                      </span>
+                      <span>{s.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1351,23 +1437,23 @@ export default function App() {
 
       {/* Non-blocking Connection Recovery & Offline Banner */}
       {(!isOnline || bgConn.status !== 'connected') && (
-        <div className="fixed top-[max(14px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-[50px] liquid-glass text-xs font-medium inline-flex items-center gap-2.5 shadow-lg">
+        <div className="fixed top-[max(14px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full nova-panel text-xs font-medium inline-flex items-center gap-2.5 shadow-lg">
           {!isOnline || bgConn.status === 'offline' ? (
             <span className="text-amber-300">Offline — viewing cached history</span>
           ) : bgConn.status === 'reconnecting' ? (
             <>
-              <Loader2 className="w-3.5 h-3.5 text-blue-300 animate-spin shrink-0" />
-              <span className="text-blue-100">
+              <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
+              <span className={isLight ? 'text-slate-800' : 'text-blue-100'}>
                 Reconnecting{bgConn.attempt > 1 ? ` (${bgConn.attempt})` : '…'}
               </span>
             </>
           ) : (
             <>
-              <span className="text-rose-200">Connection interrupted</span>
+              <span className="text-[#EF4444]">Connection interrupted</span>
               <button
                 type="button"
                 onClick={() => bgReconnRef.current?.retryNow()}
-                className="px-2.5 py-0.5 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium cursor-pointer"
+                className="px-2.5 py-0.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium cursor-pointer"
               >
                 Retry
               </button>
@@ -1381,6 +1467,7 @@ export default function App() {
         open={voiceOpen}
         conversationId={activeConversationId}
         voiceName={settings.voiceName}
+        voiceLiveWebSocket={voiceLiveWebSocket}
         onClose={() => setVoiceOpen(false)}
         onTurnPersisted={handleVoiceTurnPersisted}
       />

@@ -204,6 +204,7 @@ export async function summarizeOlderMessagesIfNeeded(
 export function buildNovaSystemInstruction(options: {
   userName?: string;
   language?: string;
+  responseStyle?: 'balanced' | 'concise' | 'detailed';
   memories: MemoryRecord[];
   project: ProjectRecord | null;
   conversationSummary: string;
@@ -226,6 +227,11 @@ export function buildNovaSystemInstruction(options: {
 
   if (options.userName?.trim()) {
     lines.push(`User's name: ${options.userName.trim()}.`);
+  }
+  if (options.responseStyle === 'concise') {
+    lines.push(`Preferred response style: concise and direct. Keep answers focused and brief unless depth is requested.`);
+  } else if (options.responseStyle === 'detailed') {
+    lines.push(`Preferred response style: detailed and thorough. Provide clear explanations, context, and structured examples when helpful.`);
   }
   if (options.language && options.language !== 'en') {
     lines.push(

@@ -149,6 +149,8 @@ export interface NovaSettings {
   speechSpeed: number;
   enableWebSearch: boolean;
   enableMemoryExtraction: boolean;
+  enableNotifications: boolean;
+  responseStyle: 'balanced' | 'concise' | 'detailed';
 }
 
 export interface ProviderHealthRecord {
@@ -187,6 +189,8 @@ const DEFAULT_SETTINGS: NovaSettings = {
   speechSpeed: 1.0,
   enableWebSearch: true,
   enableMemoryExtraction: true,
+  enableNotifications: false,
+  responseStyle: 'balanced',
 };
 
 function createEmptyDb(): NovaJsonSchema {
@@ -318,6 +322,51 @@ export function createUser(input: {
   };
   saveStore();
   return user;
+}
+
+export function updateUserName(userId: string, name: string): UserRecord | null {
+  const idx = store.users.findIndex((u) => u.id === userId);
+  if (idx === -1) return null;
+  const clean = name.trim().slice(0, 80);
+  if (!clean) return null;
+  const updated: UserRecord = { ...store.users[idx], name: clean };
+  store.users[idx] = updated;
+  saveStore();
+  return updated;
+}
+
+export function deleteUserAccount(userId: string): boolean {
+  const before = store.users.length;
+  store.users = store.users.filter((u) => u.id !== userId);
+  if (store.users.length === before) return false;
+
+  const userAttachments = store.attachments.filter((a) => a.userId === userId);
+  for (const att of userAttachments) {
+    try {
+      const resolved = path.resolve(att.storagePath);
+      if (resolved.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(resolved)) {
+        fs.unlinkSync(resolved);
+      }
+      if (att.previewPath) {
+        const resolvedPreview = path.resolve(att.previewPath);
+        if (resolvedPreview.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(resolvedPreview)) {
+          fs.unlinkSync(resolvedPreview);
+        }
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+
+  store.sessions = store.sessions.filter((s) => s.userId !== userId);
+  store.projects = store.projects.filter((p) => p.userId !== userId);
+  store.conversations = store.conversations.filter((c) => c.userId !== userId);
+  store.messages = store.messages.filter((m) => m.userId !== userId);
+  store.memories = store.memories.filter((m) => m.userId !== userId);
+  store.attachments = store.attachments.filter((a) => a.userId !== userId);
+  delete store.settingsByUser[userId];
+  saveStore();
+  return true;
 }
 
 export function createSession(

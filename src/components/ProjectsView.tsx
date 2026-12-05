@@ -87,20 +87,18 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     setConstraints(p.constraints);
   };
 
-  const cardClass = isLight
-    ? 'liquid-glass text-slate-900'
-    : 'liquid-glass text-slate-100';
+  const panelClass = isLight ? 'nova-panel text-slate-900' : 'nova-panel text-slate-100';
+  const dividerClass = isLight ? 'border-slate-900/10' : 'border-white/10';
+  const mutedText = isLight ? 'text-slate-600' : 'text-slate-400';
 
-  const inputClass = isLight
-    ? 'w-full rounded-[50px] liquid-glass-subtle px-5 py-3 text-sm text-slate-900 outline-none focus:border-blue-500'
-    : 'w-full rounded-[50px] liquid-glass-subtle px-5 py-3 text-sm text-white outline-none focus:border-blue-500';
+  const inputClass = 'w-full nova-input px-3.5 py-2.5 text-sm';
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 pb-[max(28px,calc(env(safe-area-inset-bottom)+16px))] space-y-6">
-      <div className="flex items-center justify-between gap-4">
+    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-5 pb-[max(28px,calc(env(safe-area-inset-bottom)+16px))] space-y-6">
+      <div className={`flex flex-wrap items-center justify-between gap-4 pb-4 border-b ${dividerClass}`}>
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight">Projects</h1>
-          <p className="text-sm text-slate-400 mt-1">
+          <p className={`text-sm mt-1 ${mutedText}`}>
             Establish persistent project contexts so your assistant retains architecture decisions and constraints.
           </p>
         </div>
@@ -108,7 +106,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           <button
             type="button"
             onClick={() => setCreating(true)}
-            className="min-h-[44px] px-5 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>New project</span>
@@ -117,13 +115,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       </div>
 
       {creating && (
-        <form onSubmit={handleSubmit} className={`rounded-[50px] border p-6 sm:p-8 space-y-4 ${cardClass}`}>
+        <form onSubmit={handleSubmit} className={`rounded-2xl p-5 sm:p-6 space-y-4 ${panelClass}`}>
           <h2 className="font-display text-base font-semibold">
             {editingId ? 'Edit project context' : 'Create project workspace'}
           </h2>
           <div className="space-y-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Project name</label>
+              <label className={`block text-xs font-medium mb-1 ${mutedText}`}>Project name</label>
               <input
                 type="text"
                 required
@@ -134,7 +132,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Description</label>
+              <label className={`block text-xs font-medium mb-1 ${mutedText}`}>Description</label>
               <textarea
                 rows={2}
                 value={description}
@@ -144,7 +142,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Technical stack</label>
+              <label className={`block text-xs font-medium mb-1 ${mutedText}`}>Technical stack</label>
               <input
                 type="text"
                 value={techStack}
@@ -154,7 +152,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Architecture decisions</label>
+              <label className={`block text-xs font-medium mb-1 ${mutedText}`}>Architecture decisions</label>
               <textarea
                 rows={2}
                 value={architectureNotes}
@@ -164,7 +162,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Constraints</label>
+              <label className={`block text-xs font-medium mb-1 ${mutedText}`}>Constraints</label>
               <textarea
                 rows={2}
                 value={constraints}
@@ -178,13 +176,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             <button
               type="button"
               onClick={resetForm}
-              className="min-h-[42px] px-5 rounded-[50px] text-sm text-slate-400 hover:text-white hover:bg-white/8 cursor-pointer"
+              className={`min-h-[38px] px-4 rounded-xl text-sm cursor-pointer ${
+                isLight ? 'text-slate-600 hover:bg-slate-900/5' : 'text-slate-400 hover:text-white hover:bg-white/8'
+              }`}
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="min-h-[42px] px-6 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium cursor-pointer"
+              className="min-h-[38px] px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium cursor-pointer"
             >
               {editingId ? 'Save changes' : 'Create project'}
             </button>
@@ -193,9 +193,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       )}
 
       {projects.length === 0 && !creating ? (
-        <div className={`rounded-[50px] border p-8 text-center space-y-3 ${cardClass}`}>
-          <FolderKanban className="w-8 h-8 text-blue-400 mx-auto" />
-          <p className="text-sm text-slate-400">
+        <div className={`rounded-2xl p-8 text-center space-y-3 ${panelClass}`}>
+          <FolderKanban className="w-7 h-7 text-blue-500 mx-auto" />
+          <p className={`text-sm max-w-md mx-auto ${mutedText}`}>
             No project workspaces yet. Create one to scope conversations and long-term project memory.
           </p>
         </div>
@@ -206,7 +206,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             return (
               <div
                 key={p.id}
-                className={`rounded-[50px] border p-6 sm:p-7 flex flex-col justify-between gap-4 ${cardClass} ${
+                className={`rounded-2xl p-5 flex flex-col justify-between gap-4 ${panelClass} ${
                   isSelected ? 'ring-1 ring-blue-500/60' : ''
                 }`}
               >
@@ -216,29 +216,33 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onDeleteProject(p.id)}
-                      className="p-2 rounded-full text-slate-500 hover:text-rose-400 cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-[#EF4444] hover:bg-[#DC2626]/10 cursor-pointer transition-colors"
                       aria-label={`Delete ${p.name}`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
-                  {p.description && <p className="text-sm text-slate-400">{p.description}</p>}
+                  {p.description && <p className={`text-sm ${mutedText}`}>{p.description}</p>}
                   {p.techStack && (
-                    <p className="text-xs text-slate-400">
-                      <span className="text-slate-500">Stack · </span>
+                    <p className={`text-xs ${mutedText}`}>
+                      <span className="opacity-70">Stack · </span>
                       {p.techStack}
                     </p>
                   )}
                   {p.architectureNotes && (
-                    <p className="text-xs text-slate-400 line-clamp-2">{p.architectureNotes}</p>
+                    <p className={`text-xs line-clamp-2 ${mutedText}`}>{p.architectureNotes}</p>
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 pt-3 border-t border-white/8">
+                <div className={`flex items-center gap-2 pt-3 border-t ${dividerClass}`}>
                   <button
                     type="button"
                     onClick={() => onStartProjectChat(p.id)}
-                    className="min-h-[40px] px-4 rounded-[50px] bg-blue-600/18 hover:bg-blue-600/28 text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    className={`min-h-[36px] px-3.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isLight
+                        ? 'bg-blue-600/10 hover:bg-blue-600/18 text-blue-700'
+                        : 'bg-blue-600/18 hover:bg-blue-600/28 text-blue-300'
+                    }`}
                   >
                     <MessageSquarePlus className="w-3.5 h-3.5" />
                     <span>Open chat</span>
@@ -246,7 +250,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => startEdit(p)}
-                    className="min-h-[40px] px-4 rounded-[50px] text-xs text-slate-400 hover:text-white hover:bg-white/8 cursor-pointer"
+                    className={`min-h-[36px] px-3.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                      isLight
+                        ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-900/5'
+                        : 'text-slate-400 hover:text-white hover:bg-white/8'
+                    }`}
                   >
                     Edit context
                   </button>

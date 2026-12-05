@@ -178,9 +178,7 @@ export const Composer: React.FC<ComposerProps> = ({
       {recorder.error && (
         <div
           role="alert"
-          className={`mb-2.5 flex items-center justify-between gap-3 px-4 py-2.5 rounded-[50px] liquid-glass-subtle text-xs ${
-            isLight ? 'text-rose-700 border-rose-300/70' : 'text-rose-200 border-rose-500/30'
-          }`}
+          className="mb-2.5 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl nova-error-box text-xs"
         >
           <span>{recorder.error}</span>
           <button
@@ -343,8 +341,8 @@ export const Composer: React.FC<ComposerProps> = ({
           borderRadius={50}
           className={`w-full transition-shadow ${
             isLight
-              ? 'shadow-[0_12px_32px_rgba(15,23,42,0.08)]'
-              : 'shadow-[0_14px_38px_rgba(0,0,0,0.44)]'
+              ? 'shadow-[0_6px_18px_rgba(15,23,42,0.07)]'
+              : 'shadow-[0_8px_22px_rgba(0,0,0,0.24)]'
           }`}
         >
           {recorder.status === 'requesting' && (
@@ -378,8 +376,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 onClick={recorder.cancel}
                 className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full shrink-0 cursor-pointer ${
                   isLight
-                    ? 'text-slate-600 hover:text-rose-600 hover:bg-rose-500/10'
-                    : 'text-slate-300 hover:text-rose-300 hover:bg-rose-500/15'
+                    ? 'text-slate-600 hover:text-[#DC2626] hover:bg-[#DC2626]/10'
+                    : 'text-slate-300 hover:text-[#EF4444] hover:bg-[#DC2626]/15'
                 }`}
                 aria-label="Cancel recording"
                 title="Discard recording"
@@ -391,7 +389,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <div className="flex-1 min-w-0 flex items-center gap-3 px-1">
                 <span
                   aria-hidden="true"
-                  className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0 shadow-[0_0_8px_rgba(244,63,94,0.8)]"
+                  className="w-2.5 h-2.5 rounded-full bg-[#EF4444] animate-pulse shrink-0 shadow-[0_0_8px_rgba(239,68,68,0.8)]"
                 />
                 <div
                   aria-hidden="true"
@@ -456,8 +454,8 @@ export const Composer: React.FC<ComposerProps> = ({
                 onClick={recorder.cancel}
                 className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full shrink-0 cursor-pointer ${
                   isLight
-                    ? 'text-slate-600 hover:text-rose-600 hover:bg-rose-500/10'
-                    : 'text-slate-300 hover:text-rose-300 hover:bg-rose-500/15'
+                    ? 'text-slate-600 hover:text-[#DC2626] hover:bg-[#DC2626]/10'
+                    : 'text-slate-300 hover:text-[#EF4444] hover:bg-[#DC2626]/15'
                 }`}
                 aria-label="Discard voice message"
                 title="Discard"

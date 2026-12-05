@@ -10,7 +10,7 @@ export interface SessionCredentials {
 export type BootRestoreResult =
   | { status: 'authenticated'; session: SessionCredentials }
   | { status: 'unauthenticated' }
-  | { status: 'network_error' };
+  | { status: 'network_error'; reason?: 'offline' | 'backend_unavailable' | 'network_error' };
 
 type AuthSyncMessage =
   | { type: 'refreshed'; session: SessionCredentials }
@@ -226,7 +226,10 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
           method: 'GET',
           credentials: 'include',
           cache: 'no-store',
-          headers,
+          headers: {
+            ...headers,
+            Accept: 'application/json',
+          },
         },
         6000
       );
@@ -239,7 +242,12 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
           await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
           continue;
         }
-        return { status: 'network_error' };
+        return { status: 'network_error', reason: 'backend_unavailable' };
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.toLowerCase().includes('application/json')) {
+        return { status: 'network_error', reason: 'backend_unavailable' };
       }
 
       const data = (await res.json()) as {
@@ -265,10 +273,11 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
         continue;
       }
-      return { status: 'network_error' };
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      return { status: 'network_error', reason: isOffline ? 'offline' : 'network_error' };
     }
   }
-  return { status: 'network_error' };
+  return { status: 'network_error', reason: 'network_error' };
 }
 
 export async function apiFetch(

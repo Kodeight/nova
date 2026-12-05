@@ -49,8 +49,8 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ className, children }) => {
   };
 
   return (
-    <div className="my-4 rounded-[28px] overflow-hidden liquid-glass">
-      <div className="flex items-center justify-between px-4 py-2.5 bg-white/4 border-b border-white/10 text-xs text-slate-400">
+    <div className="my-4 rounded-2xl overflow-hidden bg-[#0b0d12]/92 border border-white/10">
+      <div className="flex items-center justify-between px-4 py-2.5 bg-white/[0.04] border-b border-white/10 text-xs text-slate-400">
         <span className="font-mono lowercase">{language || 'code'}</span>
         <button
           type="button"

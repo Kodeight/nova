@@ -93,9 +93,8 @@ export function getNovaGlassConfig({
   quality?: GlassQuality;
   borderRadius?: number;
 }): Partial<LiquidGlassConfig> {
-  const basePreset = variant === 'composer' ? MATERIAL_PRESETS.regular : MATERIAL_PRESETS.thin;
   return {
-    ...basePreset,
+    ...MATERIAL_PRESETS.clear,
     appearance: isLight ? 'light' : 'dark',
     borderRadius,
     refractionMode: 'auto',
@@ -103,23 +102,24 @@ export function getNovaGlassConfig({
     cursorTracking: false,
     hoverLighting: false,
     parallax: false,
-    tint: isLight ? '255, 255, 255' : '214, 232, 255',
+    // Non-255 neutral gray avoids quick-liquid's autoDark navy substitution ("20, 24, 34")
+    tint: isLight ? '250, 250, 250' : '245, 245, 247',
     tintOpacity: isLight
       ? variant === 'composer'
-        ? 0.56
-        : 0.44
+        ? 0.14
+        : 0.1
       : variant === 'composer'
-        ? 0.095
-        : 0.075,
-    blur: variant === 'composer' ? (isLight ? 16 : 18) : isLight ? 10 : 12,
-    saturation: isLight ? 1.45 : 1.6,
-    refractionStrength: variant === 'composer' ? 17 : variant === 'chip' ? 14 : 11,
+        ? 0.038
+        : 0.028,
+    blur: variant === 'composer' ? 6 : 3,
+    saturation: 1.25,
+    refractionStrength: variant === 'composer' ? 20 : variant === 'chip' ? 16 : 12,
     bezelWidth: variant === 'composer' ? 22 : 16,
-    thickness: variant === 'composer' ? 18 : 13,
-    chromaticAberration: 0.09,
-    edgeHighlight: isLight ? 0.78 : 0.44,
-    specularStrength: isLight ? 0.28 : 0.2,
-    elevation: variant === 'composer' ? 1.1 : 0.25,
+    thickness: variant === 'composer' ? 16 : 12,
+    chromaticAberration: 0.14,
+    edgeHighlight: isLight ? 0.72 : 0.48,
+    specularStrength: isLight ? 0.22 : 0.18,
+    elevation: 0,
     quality: quality ?? (variant === 'composer' ? 'high' : variant === 'chip' ? 'medium' : 'low'),
   };
 }

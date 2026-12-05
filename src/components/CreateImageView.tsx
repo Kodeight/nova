@@ -78,37 +78,35 @@ export const CreateImageView: React.FC<CreateImageViewProps> = ({
     setGallery((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const cardClass = isLight
-    ? 'liquid-glass text-slate-900'
-    : 'liquid-glass text-slate-100';
+  const panelClass = isLight ? 'nova-panel text-slate-900' : 'nova-panel text-slate-100';
+  const dividerClass = isLight ? 'border-slate-900/10' : 'border-white/10';
+  const mutedText = isLight ? 'text-slate-600' : 'text-slate-400';
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 pb-[max(28px,calc(env(safe-area-inset-bottom)+16px))] space-y-6">
-      <div>
+    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-5 pb-[max(28px,calc(env(safe-area-inset-bottom)+16px))] space-y-6">
+      <div className={`pb-4 border-b ${dividerClass}`}>
         <h1 className="font-display text-2xl font-semibold tracking-tight">Create</h1>
-        <p className="text-sm text-slate-400 mt-1">
+        <p className={`text-sm mt-1 ${mutedText}`}>
           {imageCapability.available
             ? 'Create images from text descriptions.'
             : 'Image generation is temporarily unavailable.'}
         </p>
       </div>
 
-      <form onSubmit={handleGenerate} className={`rounded-[50px] p-6 sm:p-7 space-y-4 ${cardClass}`}>
+      <form onSubmit={handleGenerate} className={`rounded-2xl p-5 space-y-4 ${panelClass}`}>
         <textarea
           rows={3}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           placeholder="Describe the image you want to create..."
-          className={`w-full rounded-[32px] liquid-glass-subtle px-5 py-3.5 text-sm outline-none resize-none ${
-            isLight ? 'text-slate-900 focus:border-blue-500' : 'text-white focus:border-blue-500'
-          }`}
+          className="w-full nova-input px-4 py-3 text-sm resize-none"
         />
         <div className="flex items-center justify-between gap-3">
-          <span className="text-xs text-slate-500 pl-2">Saved automatically to your gallery</span>
+          <span className={`text-xs ${mutedText}`}>Saved automatically to your gallery</span>
           <button
             type="submit"
             disabled={!prompt.trim() || generating || !imageCapability.available}
-            className="min-h-[44px] px-6 rounded-[50px] bg-blue-600 hover:bg-blue-500 disabled:opacity-45 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            className="min-h-[42px] px-5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-45 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
           >
             {generating ? (
               <>
@@ -124,20 +122,20 @@ export const CreateImageView: React.FC<CreateImageViewProps> = ({
           </button>
         </div>
         {error && (
-          <p className="text-xs text-rose-300 bg-rose-950/30 border border-rose-500/30 rounded-[50px] px-5 py-3">
+          <p className="text-xs nova-error-box rounded-xl px-4 py-2.5">
             {error}
           </p>
         )}
       </form>
 
       {gallery.length === 0 ? (
-        <div className={`rounded-[50px] p-8 text-center text-sm text-slate-400 ${cardClass}`}>
+        <div className={`rounded-2xl p-8 text-center text-sm ${panelClass} ${mutedText}`}>
           Your generated images will appear here.
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {gallery.map((item) => (
-            <div key={item.id} className={`rounded-[36px] overflow-hidden ${cardClass}`}>
+            <div key={item.id} className={`rounded-2xl overflow-hidden ${panelClass}`}>
               <img
                 src={item.url}
                 alt={item.metadata?.prompt || item.originalName}
@@ -145,16 +143,16 @@ export const CreateImageView: React.FC<CreateImageViewProps> = ({
                 className="w-full aspect-square object-cover bg-black/40"
               />
               <div className="p-4 space-y-2">
-                <p className="text-xs text-slate-300 line-clamp-2">
+                <p className={`text-xs line-clamp-2 ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
                   {item.metadata?.prompt || item.originalName}
                 </p>
                 <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
                   <span className="truncate">Generated image</span>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <a
                       href={item.url}
                       download={item.originalName}
-                      className="p-1.5 rounded-full text-blue-400 hover:bg-white/8"
+                      className="p-1.5 rounded-lg text-blue-500 hover:bg-blue-500/10"
                       aria-label="Download image"
                     >
                       <Download className="w-4 h-4" />
@@ -162,7 +160,7 @@ export const CreateImageView: React.FC<CreateImageViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handleDelete(item.id)}
-                      className="p-1.5 rounded-full text-slate-500 hover:text-rose-400 cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-[#EF4444] hover:bg-[#DC2626]/10 cursor-pointer transition-colors"
                       aria-label="Delete generated image"
                     >
                       <Trash2 className="w-4 h-4" />

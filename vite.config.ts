@@ -24,10 +24,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'NOVA',
-          short_name: 'NOVA',
+          name: 'Nova',
+          short_name: 'Nova',
           description:
-            'An intelligence of your own — personal multi-provider AI assistant with persistent memory, multimodal analysis, and real-time voice.',
+            'Meet Nova, your personal AI assistant. Have natural conversations, explore ideas, create, learn, and get things done with intelligent AI assistance.',
           theme_color: '#071534',
           background_color: '#05070C',
           display: 'standalone',

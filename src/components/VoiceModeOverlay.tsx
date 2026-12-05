@@ -29,6 +29,7 @@ interface VoiceModeOverlayProps {
   open: boolean;
   conversationId: string | null;
   voiceName: string;
+  voiceLiveWebSocket?: boolean;
   onClose: () => void;
   onTurnPersisted: (payload: {
     conversationId: string;
@@ -44,6 +45,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   open,
   conversationId,
   voiceName,
+  voiceLiveWebSocket = true,
   onClose,
   onTurnPersisted,
 }) => {
@@ -1077,7 +1079,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           if (cancelled || turnModeRef.current || switchedToFallback) return;
           if (ev.code === 1000) return;
 
-          if (ev.code === 4001 || ev.code === 4003 || ev.code === 1011) {
+          if (ev.code === 4001 || ev.code === 4003 || ev.code === 1011 || (!opened && ev.code === 1006)) {
             switchedToFallback = true;
             activateTurnBasedVoiceMode();
             return;
@@ -1099,6 +1101,10 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       clearSocketTimers();
       setReconnectAttempt(0);
       setStatusError(null);
+      if (!voiceLiveWebSocket) {
+        activateTurnBasedVoiceMode();
+        return;
+      }
       if (micStreamRef.current && inputCtxRef.current) {
         void connectWebSocket();
       } else {
@@ -1372,7 +1378,11 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           }
         };
 
-        await connectWebSocket();
+        if (voiceLiveWebSocket) {
+          await connectWebSocket();
+        } else {
+          activateTurnBasedVoiceMode();
+        }
       } catch (err) {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : 'Microphone permission denied or unavailable.';
@@ -1391,7 +1401,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       manualRetryRef.current = null;
       cleanupSession();
     };
-  }, [open, voiceName, cleanupSession, clearSocketTimers, clearTurnTimers, stopOutputPlayback, handleUnlockAudioTap, onTurnPersisted, setOrbStateSync]);
+  }, [open, voiceName, voiceLiveWebSocket, cleanupSession, clearSocketTimers, clearTurnTimers, stopOutputPlayback, handleUnlockAudioTap, onTurnPersisted, setOrbStateSync]);
 
   // Animated Canvas Voice Orb (organic fluid blue energy)
   useEffect(() => {
@@ -1444,12 +1454,12 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       aura.addColorStop(
         0,
         state === 'error'
-          ? 'rgba(244, 63, 94, 0.36)'
+          ? 'rgba(220, 38, 38, 0.36)'
           : state === 'speaking'
             ? 'rgba(96, 165, 250, 0.55)'
             : 'rgba(59, 130, 246, 0.42)'
       );
-      aura.addColorStop(0.55, state === 'error' ? 'rgba(136, 19, 55, 0.14)' : 'rgba(30, 64, 175, 0.16)');
+      aura.addColorStop(0.55, state === 'error' ? 'rgba(127, 29, 29, 0.16)' : 'rgba(30, 64, 175, 0.16)');
       aura.addColorStop(1, 'rgba(5, 7, 12, 0)');
       ctx.fillStyle = aura;
       ctx.beginPath();
@@ -1482,9 +1492,9 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         baseRadius + 18
       );
       if (state === 'error') {
-        coreGrad.addColorStop(0, '#fecdd3');
-        coreGrad.addColorStop(0.5, '#e11d48');
-        coreGrad.addColorStop(1, '#4c0519');
+        coreGrad.addColorStop(0, '#fca5a5');
+        coreGrad.addColorStop(0.5, '#dc2626');
+        coreGrad.addColorStop(1, '#450a0a');
       } else if (state === 'interrupted') {
         coreGrad.addColorStop(0, '#bae6fd');
         coreGrad.addColorStop(0.5, '#3b82f6');
@@ -1604,13 +1614,13 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             </p>
           )}
           {statusError && (
-            <div className="inline-flex flex-col items-center gap-2.5 bg-rose-950/40 border border-rose-500/30 rounded-[50px] px-5 py-3">
-              <p className="text-sm text-rose-300">{statusError}</p>
+            <div className="inline-flex flex-col items-center gap-2.5 nova-error-box rounded-2xl px-5 py-3">
+              <p className="text-sm">{statusError}</p>
               {(orbState === 'idle' || orbState === 'error') && manualRetryRef.current && (
                 <button
                   type="button"
                   onClick={() => manualRetryRef.current?.()}
-                  className="min-h-[36px] px-4 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[36px] px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Retry</span>
@@ -1629,9 +1639,9 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             handleUnlockAudioTap();
             setMuted((m) => !m);
           }}
-          className={`min-h-[56px] min-w-[56px] flex items-center justify-center rounded-[50px] border transition-all cursor-pointer ${
+          className={`min-h-[56px] min-w-[56px] flex items-center justify-center rounded-full border transition-all cursor-pointer ${
             muted
-              ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+              ? 'bg-[#DC2626] border-[#EF4444]/60 text-white hover:bg-[#B91C1C]'
               : 'bg-[#141924] border-white/12 text-white hover:bg-[#1c2333]'
           }`}
           aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}

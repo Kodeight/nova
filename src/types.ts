@@ -81,6 +81,8 @@ export interface NovaSettings {
   speechSpeed: number;
   enableWebSearch: boolean;
   enableMemoryExtraction: boolean;
+  enableNotifications?: boolean;
+  responseStyle?: 'balanced' | 'concise' | 'detailed';
 }
 
 export interface ProviderStatus {
@@ -129,3 +131,4 @@ export interface UploadedAttachment extends MessageAttachmentRef {
 }
 
 export type ActiveView = 'chat' | 'projects' | 'create' | 'memory' | 'settings';
+export type SettingsSection = 'account' | 'preferences' | 'ai' | 'data' | 'about';
