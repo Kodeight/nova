@@ -27,6 +27,7 @@ import {
   apiFetch,
   clearUserScopedStorage,
   ensureFreshAccessToken,
+  getNovaRequestHeaders,
   getOfflineCachedUser,
   getOfflineWorkspaceCache,
   refreshSessionSingleFlight,
@@ -685,7 +686,8 @@ export default function App() {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/files/upload');
         xhr.withCredentials = true;
-        xhr.setRequestHeader('X-Requested-With', 'nova-client');
+        const headers = getNovaRequestHeaders();
+        headers.forEach((val, key) => xhr.setRequestHeader(key, val));
         if (token) {
           xhr.setRequestHeader('Authorization', `Bearer ${token}`);
         }
@@ -1156,12 +1158,24 @@ export default function App() {
         desktopCollapsed={desktopSidebarCollapsed}
         onToggleDesktopCollapsed={() => setDesktopSidebarCollapsed((c) => !c)}
         activeView={activeView}
-        onSelectView={setActiveView}
-        onOpenSettings={openSettings}
+        onSelectView={(view) => {
+          setVoiceOpen(false);
+          setActiveView(view);
+        }}
+        onOpenSettings={(section) => {
+          setVoiceOpen(false);
+          openSettings(section);
+        }}
         conversations={conversations}
         activeConversationId={activeConversationId}
-        onSelectConversation={(id) => setActiveConversationId(id)}
-        onNewConversation={handleNewConversation}
+        onSelectConversation={(id) => {
+          setVoiceOpen(false);
+          setActiveConversationId(id);
+        }}
+        onNewConversation={() => {
+          setVoiceOpen(false);
+          handleNewConversation();
+        }}
         onRenameConversation={async (id, title) => {
           await apiFetch(`/api/conversations/${id}`, {
             method: 'PATCH',
@@ -1215,12 +1229,12 @@ export default function App() {
               )}
             </div>
 
-            {/* Right: Quick New Chat + Account Icon near each other on PC and mobile */}
+            {/* Right: Quick New Chat + Account Icon aligned on the exact same horizontal baseline */}
             <div className="flex items-center gap-1.5 shrink-0 relative">
               <button
                 type="button"
                 onClick={handleNewConversation}
-                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
+                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
                   isLight
                     ? 'hover:bg-slate-900/5 text-slate-700'
                     : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
@@ -1239,7 +1253,7 @@ export default function App() {
                   aria-haspopup="menu"
                   aria-label="My account"
                   title="My account"
-                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
+                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
                     mobileAccountOpen
                       ? isLight
                         ? 'bg-slate-900/8 text-slate-900'
@@ -1506,10 +1520,29 @@ export default function App() {
       <VoiceModeOverlay
         key={`voice-${authUser.id}`}
         open={voiceOpen}
+        user={authUser}
         conversationId={activeConversationId}
         voiceName={settings.voiceName}
+        speechSpeed={settings.speechSpeed}
         voiceLiveWebSocket={voiceLiveWebSocket}
         voiceServerAvailable={voiceServerAvailable}
+        onOpenMenu={() => setMobileMenuOpen(true)}
+        onNewConversation={() => {
+          setVoiceOpen(false);
+          handleNewConversation();
+        }}
+        onOpenSettings={(section) => {
+          setVoiceOpen(false);
+          openSettings(section || 'preferences');
+        }}
+        onOpenMemory={() => {
+          setVoiceOpen(false);
+          setActiveView('memory');
+        }}
+        onSignOut={() => {
+          setVoiceOpen(false);
+          void handleSignOut();
+        }}
         onClose={() => setVoiceOpen(false)}
         onTurnPersisted={handleVoiceTurnPersisted}
       />

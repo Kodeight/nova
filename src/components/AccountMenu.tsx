@@ -51,8 +51,8 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
 
   const containerPosition =
     variant === 'sidebar-popover'
-      ? 'absolute bottom-full left-3 right-3 lg:right-auto lg:left-2 lg:w-[256px] max-w-[calc(100vw-24px)] mb-2 z-50'
-      : 'fixed top-[max(90px,calc(env(safe-area-inset-top)+78px))] right-[max(12px,env(safe-area-inset-right))] w-[min(280px,calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right)))] max-h-[calc(100dvh-116px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] overflow-y-auto z-50';
+      ? 'absolute bottom-full left-3 right-3 lg:right-auto lg:left-2 lg:w-[256px] max-w-[calc(100vw-24px)] mb-2 z-[60]'
+      : 'fixed top-[max(86px,calc(env(safe-area-inset-top)+74px))] right-[max(12px,env(safe-area-inset-right))] w-[min(280px,calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right)))] max-h-[calc(100dvh-116px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] overflow-y-auto z-[60]';
 
   const surfaceClass = isLight
     ? 'bg-[rgba(255,255,255,0.62)] backdrop-blur-[28px] backdrop-saturate-150 [-webkit-backdrop-filter:blur(28px)_saturate(1.5)] border border-white/80 shadow-[0_22px_48px_-12px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.92),inset_0_-1px_0_rgba(15,23,42,0.05)] text-slate-900'

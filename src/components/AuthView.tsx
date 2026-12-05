@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Check, Eye, EyeOff, Loader2 } from 'lucide-react';
-import { getRememberedLogin, saveRememberedLogin } from '../lib/authClient';
+import { getNovaRequestHeaders, getRememberedLogin, saveRememberedLogin } from '../lib/authClient';
 import type { AuthUser } from '../types';
 import { AmbientBackdrop } from './AmbientBackdrop';
 
@@ -63,13 +63,11 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
           ? { name: name.trim(), email: cleanEmail, password, rememberMe }
           : { email: cleanEmail, password, rememberMe };
 
+      const headers = getNovaRequestHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'nova-client',
-        },
+        headers,
         body: JSON.stringify(body),
       });
 
@@ -84,7 +82,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
         throw new Error(data.error || 'Authentication failed.');
       }
 
-      saveRememberedLogin(data.user.email, rememberMe);
+      saveRememberedLogin(data.user.email, rememberMe, data.user.name);
 
       // Offer native browser password-manager storage when Remember me is checked
       if (rememberMe && typeof window !== 'undefined' && typeof navigator !== 'undefined') {
@@ -123,7 +121,11 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
       <div className="relative z-10 w-full max-w-sm space-y-7 my-auto">
         <div className="text-center space-y-2">
           <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white">
-            {mode === 'signin' ? 'Welcome back.' : 'Create your account.'}
+            {mode === 'signin'
+              ? initialRemembered.name
+                ? `Welcome back, ${initialRemembered.name}.`
+                : 'Welcome back.'
+              : 'Create your account.'}
           </h1>
           <p className="text-sm text-slate-300">
             {mode === 'signin'
@@ -165,11 +167,12 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form method="post" autoComplete="on" onSubmit={handleSubmit} className="space-y-4">
             {mode === 'signup' && (
               <div>
-                <label className="block text-xs font-medium text-slate-200 mb-1.5">Name</label>
+                <label htmlFor="nova-name" className="block text-xs font-medium text-slate-200 mb-1.5">Name</label>
                 <input
+                  id="nova-name"
                   type="text"
                   name="name"
                   required
@@ -183,23 +186,25 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             )}
 
             <div>
-              <label className="block text-xs font-medium text-slate-200 mb-1.5">Email</label>
+              <label htmlFor="nova-email" className="block text-xs font-medium text-slate-200 mb-1.5">Email</label>
               <input
+                id="nova-email"
                 type="email"
-                name="email"
+                name="username"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                autoComplete="username email"
+                autoComplete="username"
                 className="w-full min-h-[48px] rounded-2xl px-4 text-sm text-white placeholder:text-white/35 bg-[#1C202E]/90 border border-white/10 hover:border-white/20 focus:border-blue-400/75 focus:bg-[#1C202E] focus:outline-none backdrop-blur-sm transition-all"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-200 mb-1.5">Password</label>
+              <label htmlFor="nova-password" className="block text-xs font-medium text-slate-200 mb-1.5">Password</label>
               <div className="relative">
                 <input
+                  id="nova-password"
                   type={showPassword ? 'text' : 'password'}
                   name="password"
                   required

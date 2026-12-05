@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, RefreshCw, Volume2, X } from 'lucide-react';
+import { Menu, Mic, MicOff, RefreshCw, SquarePen, User, Volume2, X } from 'lucide-react';
 import { apiFetch, ensureFreshAccessToken } from '../lib/authClient';
 import { computeBackoffDelay } from '../lib/connectionManager';
 import {
@@ -15,7 +15,8 @@ import {
   suspendVoiceOutputContext,
   unlockVoiceOutputContext,
 } from '../lib/voiceAudio';
-import type { MessageItem } from '../types';
+import type { AuthUser, MessageItem, SettingsSection } from '../types';
+import { AccountMenu } from './AccountMenu';
 import { AmbientBackdrop } from './AmbientBackdrop';
 
 export type VoiceOrbState =
@@ -29,10 +30,17 @@ export type VoiceOrbState =
 
 interface VoiceModeOverlayProps {
   open: boolean;
+  user: AuthUser;
   conversationId: string | null;
   voiceName: string;
+  speechSpeed?: number;
   voiceLiveWebSocket?: boolean;
   voiceServerAvailable?: boolean;
+  onOpenMenu: () => void;
+  onNewConversation: () => void;
+  onOpenSettings: (section?: SettingsSection) => void;
+  onOpenMemory: () => void;
+  onSignOut: () => void;
   onClose: () => void;
   onTurnPersisted: (payload: {
     conversationId: string;
@@ -43,14 +51,6 @@ interface VoiceModeOverlayProps {
 
 const SPEECH_RMS_THRESHOLD = 0.014;
 const BARGE_IN_RMS_THRESHOLD = 0.048;
-
-function isLikelyIOS(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return (
-    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  );
-}
 
 interface VoiceSpeechRecInstance {
   continuous: boolean;
@@ -72,15 +72,23 @@ interface VoiceSpeechRecInstance {
 
 export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   open,
+  user,
   conversationId,
   voiceName,
+  speechSpeed = 1.0,
   voiceLiveWebSocket = true,
   voiceServerAvailable = true,
+  onOpenMenu,
+  onNewConversation,
+  onOpenSettings,
+  onOpenMemory,
+  onSignOut,
   onClose,
   onTurnPersisted,
 }) => {
   const [orbState, setOrbState] = useState<VoiceOrbState>('connecting');
   const [muted, setMuted] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [userTranscript, setUserTranscript] = useState('');
   const [assistantTranscript, setAssistantTranscript] = useState('');
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -262,6 +270,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       isAssistantSpeakingRef.current = true;
       setOrbStateSync('speaking');
       const ctrl = speakTextWithBrowserTts(pendingText, {
+        rate: speechSpeed,
         onStart: () => {
           outputEnergyRef.current = 0.45;
           setOrbStateSync('speaking');
@@ -277,7 +286,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         resumeSpeechRecRef.current?.();
       });
     }
-  }, [setOrbStateSync]);
+  }, [setOrbStateSync, speechSpeed]);
 
   const cleanupSession = useCallback(() => {
     turnModeRef.current = false;
@@ -525,6 +534,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       }
 
       const ctrl = speakTextWithBrowserTts(clean, {
+        rate: speechSpeed,
         onStart: () => {
           outputEnergyRef.current = 0.48;
           if (!cancelled) setOrbStateSync('speaking');
@@ -807,34 +817,32 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       speechRecModeRef.current = true;
       turnModeRef.current = true;
 
-      // On iOS, release any concurrent getUserMedia capture so webkitSpeechRecognition owns the mic cleanly
-      if (isLikelyIOS()) {
-        try {
-          processorRef.current?.disconnect();
-        } catch {
-          // Ignore
-        }
-        processorRef.current = null;
-        if (micStreamRef.current) {
-          micStreamRef.current.getTracks().forEach((t) => t.stop());
-          micStreamRef.current = null;
-        }
-        if (inputCtxRef.current) {
-          inputCtxRef.current.close().catch(() => undefined);
-          inputCtxRef.current = null;
-        }
-        if (speechPulseTimerRef.current !== null) {
-          window.clearInterval(speechPulseTimerRef.current);
-        }
-        speechPulseTimerRef.current = window.setInterval(() => {
-          if (cancelled || mutedRef.current || orbStateRef.current !== 'listening') {
-            inputEnergyRef.current = 0;
-            return;
-          }
-          const since = Date.now() - speechPulseAtRef.current;
-          inputEnergyRef.current = since < 650 ? 0.55 : 0.14;
-        }, 90);
+      // Release any concurrent getUserMedia capture so SpeechRecognition owns the mic cleanly across iOS, Android & Desktop
+      try {
+        processorRef.current?.disconnect();
+      } catch {
+        // Ignore
       }
+      processorRef.current = null;
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+      }
+      if (inputCtxRef.current) {
+        inputCtxRef.current.close().catch(() => undefined);
+        inputCtxRef.current = null;
+      }
+      if (speechPulseTimerRef.current !== null) {
+        window.clearInterval(speechPulseTimerRef.current);
+      }
+      speechPulseTimerRef.current = window.setInterval(() => {
+        if (cancelled || mutedRef.current || orbStateRef.current !== 'listening') {
+          inputEnergyRef.current = 0;
+          return;
+        }
+        const since = Date.now() - speechPulseAtRef.current;
+        inputEnergyRef.current = since < 650 ? 0.55 : 0.14;
+      }, 90);
 
       let fatalRecError = false;
 
@@ -1826,29 +1834,94 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   return (
     <div
       onPointerDown={handleUnlockAudioTap}
-      className="fixed inset-0 z-50 nova-atmosphere-dark flex flex-col justify-between pt-[max(14px,calc(env(safe-area-inset-top)+6px))] pb-[max(24px,calc(env(safe-area-inset-bottom)+8px))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))] overflow-hidden"
+      className="fixed inset-0 z-40 nova-atmosphere-dark flex flex-col justify-between overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Voice Conversation"
     >
       <AmbientBackdrop variant="voice" />
-      {/* Top Bar */}
-      <div className="relative z-10 flex items-center justify-between max-w-2xl w-full mx-auto">
-        <div className="flex items-center gap-2.5">
-          <span className="font-display text-sm font-semibold tracking-tight text-white">Voice</span>
+
+      {/* Top Bar — identical baseline, padding, and action icons as the main chat header */}
+      <header className="pt-[max(34px,calc(env(safe-area-inset-top)+24px))] lg:pt-2.5 pb-1.5 pl-[max(6px,env(safe-area-inset-left))] pr-[max(6px,env(safe-area-inset-right))] shrink-0 relative z-30">
+        <div className="min-h-[48px] sm:min-h-[52px] px-3 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={onOpenMenu}
+              className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/8 text-white transition-colors cursor-pointer"
+              aria-label="Open menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="font-display text-sm font-semibold tracking-tight text-white/90 pl-1">
+              Voice
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 relative">
+            <button
+              type="button"
+              onClick={onNewConversation}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/[0.08] text-white/80 hover:text-white transition-colors cursor-pointer nova-focus-ring"
+              aria-label="New chat"
+              title="New chat"
+            >
+              <SquarePen className="w-[18px] h-[18px]" strokeWidth={1.75} />
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountOpen((o) => !o)}
+                aria-expanded={accountOpen}
+                aria-haspopup="menu"
+                aria-label="My account"
+                title="My account"
+                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
+                  accountOpen
+                    ? 'bg-white/12 text-white'
+                    : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
+                }`}
+              >
+                <User className="w-[19px] h-[19px]" strokeWidth={1.75} />
+              </button>
+
+              <AccountMenu
+                open={accountOpen}
+                variant="mobile-dropdown"
+                user={user}
+                isLight={false}
+                onOpenSettings={(section) => {
+                  setAccountOpen(false);
+                  onOpenSettings(section || 'preferences');
+                }}
+                onOpenMemory={() => {
+                  setAccountOpen(false);
+                  onOpenMemory();
+                }}
+                onSignOut={() => {
+                  setAccountOpen(false);
+                  onSignOut();
+                }}
+                onClose={() => setAccountOpen(false)}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/8 hover:bg-white/15 text-white transition-colors cursor-pointer"
+              aria-label="Exit voice mode"
+              title="Exit voice mode"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-white/8 hover:bg-white/15 text-white transition-colors cursor-pointer"
-          aria-label="Exit voice mode"
-        >
-          <X className="w-5 h-5" />
-        </button>
-      </div>
+      </header>
 
       {/* Center Conversational Orb + Real-Time Progressive Transcript */}
-      <div className="flex-1 flex flex-col items-center justify-center gap-6 max-w-xl w-full mx-auto text-center">
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-6 max-w-xl w-full mx-auto text-center px-5 min-h-0">
         <button
           type="button"
           onClick={() => {
@@ -1916,7 +1989,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       </div>
 
       {/* Bottom Controls (No phone/call icons) */}
-      <div className="flex items-center justify-center gap-6 max-w-md w-full mx-auto">
+      <div className="relative z-10 flex items-center justify-center gap-6 max-w-md w-full mx-auto pb-[max(24px,calc(env(safe-area-inset-bottom)+8px))] px-5 shrink-0">
         <button
           type="button"
           onClick={() => {

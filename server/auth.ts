@@ -195,13 +195,20 @@ export function parseCookies(req: Request): Record<string, string> {
 function isHttpsRequest(req: Request): boolean {
   const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
   const origin = String(req.headers.origin || '').toLowerCase();
-  return req.secure || proto.includes('https') || origin.startsWith('https://');
+  const referer = String(req.headers.referer || '').toLowerCase();
+  return (
+    req.secure ||
+    proto.includes('https') ||
+    origin.startsWith('https://') ||
+    referer.startsWith('https://')
+  );
 }
 
 function isCrossSiteIframeRequest(req: Request): boolean {
   const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
   const fetchDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
-  return fetchSite === 'cross-site' || fetchDest === 'iframe';
+  const embedHeader = String(req.headers['x-nova-embed'] || '').trim();
+  return fetchSite === 'cross-site' || fetchDest === 'iframe' || embedHeader === '1';
 }
 
 export function setRefreshCookie(req: Request, res: Response, cookieValue: string): void {
@@ -418,6 +425,20 @@ export function refreshSessionFromCookie(
   };
 }
 
+export function refreshSessionFromBearer(req: Request): RefreshResult | null {
+  const verified = verifyAccessTokenWithSession(extractBearerToken(req));
+  if (!verified) return null;
+  touchSessionExpiry(verified.session.id, REFRESH_TOKEN_TTL_MS);
+  const access = signAccessToken(verified.user.id, verified.session.id);
+  return {
+    ok: true,
+    user: verified.user,
+    token: access.token,
+    expiresAt: access.expiresAt,
+    sessionId: verified.session.id,
+  };
+}
+
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const token = extractBearerToken(req);
   const verified = verifyAccessTokenWithSession(token);
@@ -428,9 +449,18 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     return;
   }
 
-  // Fallback check: if bearer is absent/expired, check whether a valid HttpOnly refresh cookie exists
-  // on safe GET requests or explicit cookie-backed requests? Wait: return 401 on expired bearer so client
-  // triggers clean single-flight refresh, OR return a clear code ('ACCESS_TOKEN_EXPIRED')!
+  // Fallback to valid HttpOnly refresh cookie if bearer token is absent or just expired
+  const isSafeMethod = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
+  if (isSafeMethod || verifyCookieCsrf(req)) {
+    const cookieAuth = verifyRefreshCookieReadOnly(req);
+    if (cookieAuth) {
+      req.user = cookieAuth.user;
+      req.sessionId = cookieAuth.session.id;
+      next();
+      return;
+    }
+  }
+
   res.status(401).json({
     error: 'Access token expired or missing.',
     code: 'ACCESS_TOKEN_EXPIRED',

@@ -51,14 +51,6 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-function isLikelyIOS(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return (
-    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  );
-}
-
 function joinSpoken(...parts: string[]): string {
   let out = '';
   for (const raw of parts) {
@@ -159,6 +151,8 @@ export function useLiveDictation({
   const speechPulseAtRef = useRef<number>(0);
   const chunkFlushTimerRef = useRef<number | null>(null);
   const fallbackBusyRef = useRef(false);
+  const lastTeardownAtRef = useRef<number>(0);
+  const recStartedRef = useRef<boolean>(false);
 
   const emitTranscript = useCallback((nextText: string) => {
     lastEmittedTextRef.current = nextText;
@@ -296,12 +290,15 @@ export function useLiveDictation({
 
       const rec = recognitionRef.current;
       recognitionRef.current = null;
+      recStartedRef.current = false;
       if (rec) {
+        lastTeardownAtRef.current = Date.now();
         rec.onstart = null;
         rec.onresult = null;
         rec.onerror = null;
         rec.onsoundstart = null;
         rec.onspeechstart = null;
+        rec.onspeechend = null;
         rec.onend = null;
         try {
           if (abortRecognition) rec.abort();
@@ -521,12 +518,14 @@ export function useLiveDictation({
       rec.continuous = true;
       rec.interimResults = true;
       rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+      recStartedRef.current = false;
       recognitionRef.current = rec;
 
       rec.onstart = () => {
         if (!activeRef.current || sessionIdRef.current !== mySessionId || recognitionRef.current !== rec) {
           return;
         }
+        recStartedRef.current = true;
         setStatusSync('listening');
       };
 
@@ -541,6 +540,7 @@ export function useLiveDictation({
         if (!activeRef.current || sessionIdRef.current !== mySessionId || recognitionRef.current !== rec) {
           return;
         }
+        recStartedRef.current = true;
         setStatusSync('listening');
         speechPulseAtRef.current = Date.now();
 
@@ -576,7 +576,22 @@ export function useLiveDictation({
           return;
         }
         const code = ev?.error || '';
-        if (code === 'no-speech' || code === 'aborted') {
+        if (code === 'no-speech') {
+          return;
+        }
+        if (code === 'aborted') {
+          // If the previous native SpeechRecognition instance was still tearing down, retry cleanly
+          if (!recStartedRef.current && retryAttempt < 3) {
+            recognitionRef.current = null;
+            rec.onend = null;
+            if (retryTimerRef.current !== null) {
+              window.clearTimeout(retryTimerRef.current);
+            }
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              startRecognitionInstance(retryAttempt + 1);
+            }, 220);
+          }
           return;
         }
         if (code === 'service-not-allowed' || code === 'network') {
@@ -602,6 +617,18 @@ export function useLiveDictation({
           return;
         }
         if (code === 'audio-capture') {
+          if (!recStartedRef.current && retryAttempt < 2) {
+            recognitionRef.current = null;
+            rec.onend = null;
+            if (retryTimerRef.current !== null) {
+              window.clearTimeout(retryTimerRef.current);
+            }
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              startRecognitionInstance(retryAttempt + 1);
+            }, 240);
+            return;
+          }
           teardownAll(true);
           setError('No microphone input was detected. Check your microphone connection.');
           setStatusSync('idle');
@@ -621,10 +648,13 @@ export function useLiveDictation({
         );
         sessionFinalRef.current = '';
         sessionInterimRef.current = '';
+        if (retryTimerRef.current !== null) {
+          window.clearTimeout(retryTimerRef.current);
+        }
         retryTimerRef.current = window.setTimeout(() => {
           retryTimerRef.current = null;
           startRecognitionInstance(0);
-        }, 60);
+        }, 120);
       };
 
       try {
@@ -637,14 +667,17 @@ export function useLiveDictation({
           if (activeRef.current && sessionIdRef.current === mySessionId && statusRef.current === 'starting') {
             setStatusSync('listening');
           }
-        }, 300);
+        }, 320);
       } catch (err) {
         recognitionRef.current = null;
-        if (retryAttempt < 2 && activeRef.current && sessionIdRef.current === mySessionId) {
+        if (retryAttempt < 3 && activeRef.current && sessionIdRef.current === mySessionId) {
+          if (retryTimerRef.current !== null) {
+            window.clearTimeout(retryTimerRef.current);
+          }
           retryTimerRef.current = window.setTimeout(() => {
             retryTimerRef.current = null;
             startRecognitionInstance(retryAttempt + 1);
-          }, 180);
+          }, 220);
           return;
         }
         teardownAll(true);
@@ -658,30 +691,18 @@ export function useLiveDictation({
 
     startTimer();
     startActivityMeter();
-    startRecognitionInstance(0);
 
-    // On non-iOS browsers, attach an AudioContext analyser for reactive waveform bars
-    if (!isLikelyIOS() && navigator.mediaDevices?.getUserMedia) {
-      navigator.mediaDevices
-        .getUserMedia({ audio: true })
-        .then((stream) => {
-          if (!activeRef.current || sessionIdRef.current !== mySessionId) {
-            for (const t of stream.getTracks()) t.stop();
-            return;
-          }
-          mediaStreamRef.current = stream;
-          if (pulseTimerRef.current !== null) {
-            window.clearInterval(pulseTimerRef.current);
-            pulseTimerRef.current = null;
-          }
-          attachAudioAnalyser(stream);
-        })
-        .catch(() => {
-          // Activity meter remains active if dual mic capture is disallowed
-        });
+    // Give the browser's speech engine a brief cooldown if the user taps Mic immediately after Stop
+    const sinceTeardown = Date.now() - lastTeardownAtRef.current;
+    if (sinceTeardown < 200) {
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        startRecognitionInstance(0);
+      }, 200 - sinceTeardown);
+    } else {
+      startRecognitionInstance(0);
     }
   }, [
-    attachAudioAnalyser,
     emitTranscript,
     setStatusSync,
     startActivityMeter,

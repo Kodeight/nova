@@ -31,9 +31,28 @@ export interface OfflineWorkspaceCache {
 }
 
 const SAVED_EMAIL_KEY = 'nova_saved_email';
+const SAVED_NAME_KEY = 'nova_saved_name';
 const REMEMBER_ME_KEY = 'nova_remember_me';
 const OFFLINE_USER_KEY = 'nova_offline_user';
 const OFFLINE_WORKSPACE_PREFIX = 'nova_offline_workspace_';
+
+export function isEmbeddedContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function getNovaRequestHeaders(extra?: HeadersInit): Headers {
+  const h = new Headers(extra);
+  h.set('X-Requested-With', 'nova-client');
+  if (isEmbeddedContext()) {
+    h.set('X-Nova-Embed', '1');
+  }
+  return h;
+}
 
 let currentToken: string | null = null;
 let currentExpiresAt = 0;
@@ -63,24 +82,29 @@ if (typeof BroadcastChannel !== 'undefined') {
   }
 }
 
-export function getRememberedLogin(): { email: string; rememberMe: boolean } {
+export function getRememberedLogin(): { email: string; name: string; rememberMe: boolean } {
   try {
     const flag = localStorage.getItem(REMEMBER_ME_KEY);
     const rememberMe = flag === null ? true : flag === 'true';
     const email = rememberMe ? localStorage.getItem(SAVED_EMAIL_KEY) || '' : '';
-    return { email, rememberMe };
+    const name = rememberMe ? localStorage.getItem(SAVED_NAME_KEY) || '' : '';
+    return { email, name, rememberMe };
   } catch {
-    return { email: '', rememberMe: true };
+    return { email: '', name: '', rememberMe: true };
   }
 }
 
-export function saveRememberedLogin(email: string, rememberMe: boolean): void {
+export function saveRememberedLogin(email: string, rememberMe: boolean, name?: string): void {
   try {
     localStorage.setItem(REMEMBER_ME_KEY, rememberMe ? 'true' : 'false');
     if (rememberMe && email.trim()) {
       localStorage.setItem(SAVED_EMAIL_KEY, email.trim().toLowerCase());
+      if (name && name.trim()) {
+        localStorage.setItem(SAVED_NAME_KEY, name.trim());
+      }
     } else {
       localStorage.removeItem(SAVED_EMAIL_KEY);
+      localStorage.removeItem(SAVED_NAME_KEY);
     }
   } catch {
     // Ignore storage errors
@@ -248,15 +272,17 @@ async function performRefreshNetworkCall(): Promise<
 > {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
+      const headers = getNovaRequestHeaders();
+      if (currentToken) {
+        headers.set('Authorization', `Bearer ${currentToken}`);
+      }
       const res = await fetchWithTimeout(
         '/api/auth/refresh',
         {
           method: 'POST',
           credentials: 'include',
           cache: 'no-store',
-          headers: {
-            'X-Requested-With': 'nova-client',
-          },
+          headers,
         },
         8000
       );
@@ -354,11 +380,9 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const headers: Record<string, string> = {
-        'X-Requested-With': 'nova-client',
-      };
+      const headers = getNovaRequestHeaders({ Accept: 'application/json' });
       if (currentToken) {
-        headers.Authorization = `Bearer ${currentToken}`;
+        headers.set('Authorization', `Bearer ${currentToken}`);
       }
       const res = await fetchWithTimeout(
         '/api/auth/session',
@@ -366,10 +390,7 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
           method: 'GET',
           credentials: 'include',
           cache: 'no-store',
-          headers: {
-            ...headers,
-            Accept: 'application/json',
-          },
+          headers,
         },
         6000
       );
@@ -429,8 +450,7 @@ export async function apiFetch(
   const { timeoutMs = 0, ...fetchInit } = init;
   const token = await ensureFreshAccessToken();
   const buildHeaders = (t: string | null) => {
-    const h = new Headers(fetchInit.headers);
-    h.set('X-Requested-With', 'nova-client');
+    const h = getNovaRequestHeaders(fetchInit.headers);
     if (t) {
       h.set('Authorization', `Bearer ${t}`);
     }
@@ -474,11 +494,9 @@ export async function signOutExplicitly(userId?: string | null): Promise<void> {
   clearLocalSession(true);
   clearUserScopedStorage(targetUserId);
   try {
-    const headers: Record<string, string> = {
-      'X-Requested-With': 'nova-client',
-    };
+    const headers = getNovaRequestHeaders();
     if (token) {
-      headers.Authorization = `Bearer ${token}`;
+      headers.set('Authorization', `Bearer ${token}`);
     }
     await fetch('/api/auth/signout', {
       method: 'POST',

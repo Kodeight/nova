@@ -338,6 +338,7 @@ export function speakTextWithBrowserTts(
         try {
           const utter = new SpeechSynthesisUtterance(chunk);
           utter.lang = preferredVoice?.lang || langHint;
+          utter.volume = 1;
           if (preferredVoice) utter.voice = preferredVoice;
           if (options?.rate) utter.rate = options.rate;
 

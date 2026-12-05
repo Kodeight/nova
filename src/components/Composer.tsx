@@ -484,8 +484,8 @@ export const Composer: React.FC<ComposerProps> = ({
                     disabled={disabled || uploading}
                     className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
                       isLight
-                        ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/6'
-                        : 'text-slate-200 hover:text-white hover:bg-white/10'
+                        ? 'text-slate-800 hover:text-slate-950 hover:bg-slate-900/6'
+                        : 'text-white hover:bg-white/10'
                     }`}
                     aria-label="Dictate voice to text"
                     title="Dictate voice to text"
@@ -507,29 +507,29 @@ export const Composer: React.FC<ComposerProps> = ({
               ) : (
                 <>
                   <button
-                    ref={voiceChatBtnRef}
-                    type="button"
-                    onClick={onOpenVoice}
-                    className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
-                      isLight
-                        ? 'text-slate-600 hover:text-slate-950 hover:bg-slate-900/6'
-                        : 'text-slate-300 hover:text-white hover:bg-white/10'
-                    }`}
-                    aria-label="Start live voice conversation"
-                    title="Live voice conversation"
-                  >
-                    <AudioLines className="w-[19px] h-[19px]" />
-                  </button>
-                  <button
                     ref={micBtnRef}
                     type="button"
                     onClick={handleMicClick}
                     disabled={disabled || uploading}
-                    className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer shadow-md shadow-blue-600/30 disabled:opacity-45"
+                    className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
+                      isLight
+                        ? 'text-slate-800 hover:text-slate-950 hover:bg-slate-900/6'
+                        : 'text-white hover:bg-white/10'
+                    }`}
                     aria-label="Dictate voice to text"
                     title="Dictate voice to text"
                   >
-                    <Mic className="w-5 h-5" />
+                    <Mic className="w-[19px] h-[19px]" />
+                  </button>
+                  <button
+                    ref={voiceChatBtnRef}
+                    type="button"
+                    onClick={onOpenVoice}
+                    className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer shadow-md shadow-blue-600/30"
+                    aria-label="Start live voice conversation"
+                    title="Live voice conversation"
+                  >
+                    <AudioLines className="w-5 h-5" />
                   </button>
                 </>
               )}

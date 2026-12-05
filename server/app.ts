@@ -9,6 +9,7 @@ import {
   authenticateUserAccount,
   clearRefreshCookie,
   extractBearerToken,
+  refreshSessionFromBearer,
   refreshSessionFromCookie,
   registerUserAccount,
   requireAuth,
@@ -177,17 +178,30 @@ app.post('/api/auth/refresh', (req, res) => {
     return;
   }
   const refreshed = refreshSessionFromCookie(req, res, { rotate: true });
-  if (!refreshed.ok) {
-    res.status(401).json({
-      error: 'Session could not be refreshed. Please sign in.',
-      code: refreshed.code,
+  if (refreshed.ok) {
+    res.json({
+      user: refreshed.user,
+      token: refreshed.token,
+      expiresAt: refreshed.expiresAt,
     });
     return;
   }
-  res.json({
-    user: refreshed.user,
-    token: refreshed.token,
-    expiresAt: refreshed.expiresAt,
+
+  if (refreshed.code === 'NO_COOKIE') {
+    const bearerRefreshed = refreshSessionFromBearer(req);
+    if (bearerRefreshed && bearerRefreshed.ok) {
+      res.json({
+        user: bearerRefreshed.user,
+        token: bearerRefreshed.token,
+        expiresAt: bearerRefreshed.expiresAt,
+      });
+      return;
+    }
+  }
+
+  res.status(401).json({
+    error: 'Session could not be refreshed. Please sign in.',
+    code: refreshed.code,
   });
 });
 

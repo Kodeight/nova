@@ -607,7 +607,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Navigation menu"
-          className={`fixed inset-0 w-screen h-[100dvh] z-40 lg:hidden flex flex-col overflow-hidden ${
+          className={`fixed inset-0 w-screen h-[100dvh] z-50 lg:hidden flex flex-col overflow-hidden ${
             isLight ? 'bg-[#f3f7fd]' : 'bg-[#0B0D12]'
           }`}
         >
