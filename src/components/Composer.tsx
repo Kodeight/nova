@@ -373,7 +373,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   return (
-    <div className="w-full max-w-3xl mx-auto pl-[max(14px,env(safe-area-inset-left))] pr-[max(14px,env(safe-area-inset-right))] sm:px-6 pb-[max(10px,env(safe-area-inset-bottom))] pt-2 relative z-20 shrink-0">
+    <div className="w-full max-w-3xl mx-auto pl-[max(14px,env(safe-area-inset-left))] pr-[max(14px,env(safe-area-inset-right))] sm:px-6 nova-composer-shell pt-2 relative z-20 shrink-0">
       {/* Inline Speech-to-Text Permission / Support Alert */}
       {dictation.error && (
         <div

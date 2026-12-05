@@ -121,7 +121,9 @@ export default function App() {
   // Persistent session restored via HttpOnly refresh cookie + short-lived in-memory access token
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [bootSessionResolved, setBootSessionResolved] = useState<boolean>(false);
   const [sessionDegraded, setSessionDegraded] = useState<boolean>(false);
+  const [sessionDegradedReason, setSessionDegradedReason] = useState<'transient' | 'missing_session' | null>(null);
   const [bootNetworkError, setBootNetworkError] = useState<boolean>(false);
   const [bootConn, setBootConn] = useState<ConnectionSnapshot>({
     status: 'connected',
@@ -178,7 +180,9 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
+  const bootSessionResolvedRef = useRef<boolean>(false);
   const sessionDegradedRef = useRef<boolean>(false);
+  const sessionDegradedReasonRef = useRef<'transient' | 'missing_session' | null>(null);
   const searchQueryRef = useRef<string>('');
   const activeConversationIdRef = useRef<string | null>(null);
   const pendingSendIdsRef = useRef<Map<string, { clientConversationId: string; clientMessageId: string }>>(new Map());
@@ -189,8 +193,16 @@ export default function App() {
   const bgReconnRef = useRef<ReconnectionManager | null>(null);
 
   useEffect(() => {
+    bootSessionResolvedRef.current = bootSessionResolved;
+  }, [bootSessionResolved]);
+
+  useEffect(() => {
     sessionDegradedRef.current = sessionDegraded;
   }, [sessionDegraded]);
+
+  useEffect(() => {
+    sessionDegradedReasonRef.current = sessionDegradedReason;
+  }, [sessionDegradedReason]);
 
   useEffect(() => {
     searchQueryRef.current = searchQuery;
@@ -369,8 +381,12 @@ export default function App() {
   const clearAuthState = useCallback(() => {
     const prevUserId = activeUserIdRef.current;
     activeUserIdRef.current = null;
+    bootSessionResolvedRef.current = true;
     sessionDegradedRef.current = false;
+    sessionDegradedReasonRef.current = null;
+    setBootSessionResolved(true);
     setSessionDegraded(false);
+    setSessionDegradedReason(null);
     resetWorkspaceState(prevUserId);
     setAuthUser(null);
   }, [resetWorkspaceState]);
@@ -389,23 +405,32 @@ export default function App() {
       const result = await restoreSessionOnBoot();
       if (result.status === 'authenticated') {
         applyAuthenticatedUser(result.session.user);
-        setSessionDegraded(Boolean(result.degraded));
+        const isDegraded = Boolean(result.degraded);
+        const reason = isDegraded ? (result.degradedReason ?? 'transient') : null;
+        sessionDegradedRef.current = isDegraded;
+        sessionDegradedReasonRef.current = reason;
+        setSessionDegraded(isDegraded);
+        setSessionDegradedReason(reason);
         return { ok: true };
       }
       if (result.status === 'unauthenticated') {
-        setSessionDegraded(false);
         clearAuthState();
         return { ok: true };
       }
       if (cachedUser) {
         applyAuthenticatedUser(cachedUser);
+        sessionDegradedRef.current = true;
+        sessionDegradedReasonRef.current = 'transient';
         setSessionDegraded(true);
+        setSessionDegradedReason('transient');
         return { ok: true };
       }
       setBootFailureReason(result.reason ?? 'network_error');
       setBootNetworkError(true);
       return { ok: false, reason: result.reason ?? 'network_error' };
     } finally {
+      bootSessionResolvedRef.current = true;
+      setBootSessionResolved(true);
       setAuthChecking(false);
     }
   }, [applyAuthenticatedUser, clearAuthState]);
@@ -673,9 +698,12 @@ export default function App() {
           setMessages([]);
           return true;
         }
-        if (!res.ok) {
+        if (res.status >= 500) {
           bgReconnRef.current?.start('Unable to sync conversation. Retrying…');
           return false;
+        }
+        if (!res.ok) {
+          return true;
         }
         const data = (await res.json()) as {
           conversation: ConversationItem;
@@ -708,6 +736,8 @@ export default function App() {
       return;
     }
 
+    let lastWakeCheckAt = 0;
+
     const manager = new ReconnectionManager({
       onAttempt: async () => {
         const healthy = await probeServerHealth(5000);
@@ -716,20 +746,35 @@ export default function App() {
         if (!getInMemoryAccessToken() || sessionDegradedRef.current) {
           const restored = await restoreSessionOnBoot();
           if (restored.status === 'unauthenticated') {
-            setSessionDegraded(false);
             clearAuthState();
             return true;
           }
-          if (restored.status !== 'authenticated' || restored.degraded) {
+          if (restored.status !== 'authenticated') {
+            return false;
+          }
+          if (restored.degraded) {
+            const reason = restored.degradedReason ?? 'transient';
+            sessionDegradedRef.current = true;
+            sessionDegradedReasonRef.current = reason;
+            setSessionDegraded(true);
+            setSessionDegradedReason(reason);
+            if (reason === 'missing_session') {
+              return true;
+            }
             return false;
           }
           applyAuthenticatedUser(restored.session.user);
+          sessionDegradedRef.current = false;
+          sessionDegradedReasonRef.current = null;
           setSessionDegraded(false);
+          setSessionDegradedReason(null);
         }
 
         const token = await ensureFreshAccessToken();
         if (!activeUserIdRef.current) return true;
-        if (!token) return false;
+        if (!token) {
+          return sessionDegradedReasonRef.current !== 'transient';
+        }
 
         const currentConvId = activeConversationIdRef.current;
         const results = await Promise.all([
@@ -742,31 +787,40 @@ export default function App() {
         return results.every(Boolean);
       },
       onStateChange: setBgConn,
-      backoff: { baseMs: 1000, maxMs: 25_000, factor: 2, jitterRatio: 0.25 },
+      backoff: { baseMs: 1200, maxMs: 25_000, factor: 2, jitterRatio: 0.25 },
       errorThresholdAttempts: 3,
     });
     bgReconnRef.current = manager;
 
     if (!isOnline) {
       manager.start('Offline — viewing cached history');
-    } else if (sessionDegradedRef.current) {
+    } else if (
+      bootSessionResolvedRef.current &&
+      sessionDegradedRef.current &&
+      sessionDegradedReasonRef.current === 'transient'
+    ) {
       manager.start('Restoring session…');
     }
 
     const onWake = () => {
-      if (document.visibilityState === 'visible') {
-        if (sessionDegradedRef.current || !getInMemoryAccessToken()) {
-          manager.start('Restoring session…');
-          manager.retryNow();
-          return;
-        }
-        ensureFreshAccessToken().catch(() => {
-          manager.start('Refreshing session…');
-        });
+      if (document.visibilityState !== 'visible') return;
+      if (!bootSessionResolvedRef.current) return;
+      const now = Date.now();
+      if (now - lastWakeCheckAt < 15_000) return;
+      lastWakeCheckAt = now;
+
+      if (sessionDegradedRef.current && sessionDegradedReasonRef.current === 'transient') {
+        manager.start('Restoring session…');
+        return;
+      }
+      if (getInMemoryAccessToken()) {
+        ensureFreshAccessToken().catch(() => undefined);
       }
     };
     const onOnline = () => {
-      manager.retryNow();
+      if (sessionDegradedRef.current && sessionDegradedReasonRef.current === 'transient') {
+        manager.retryNow();
+      }
     };
     const onOffline = () => {
       manager.start('Offline — viewing cached history');
@@ -798,35 +852,72 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (authUser && sessionDegraded) {
+    if (
+      authUser &&
+      bootSessionResolved &&
+      sessionDegraded &&
+      sessionDegradedReason === 'transient'
+    ) {
       bgReconnRef.current?.start('Restoring session…');
     }
-  }, [authUser, sessionDegraded]);
+  }, [authUser, bootSessionResolved, sessionDegraded, sessionDegradedReason]);
 
   useEffect(() => {
-    if (!authUser) return;
+    if (!authUser || !bootSessionResolved) return;
+    if (sessionDegraded && sessionDegradedReason === 'missing_session' && !getInMemoryAccessToken()) {
+      return;
+    }
     loadSettingsAndCapabilities();
     loadConversations();
     loadProjects();
     loadMemories();
-  }, [authUser, loadSettingsAndCapabilities, loadConversations, loadProjects, loadMemories]);
+  }, [
+    authUser,
+    bootSessionResolved,
+    sessionDegraded,
+    sessionDegradedReason,
+    loadSettingsAndCapabilities,
+    loadConversations,
+    loadProjects,
+    loadMemories,
+  ]);
 
   useEffect(() => {
-    if (!authUser) return;
+    if (!authUser || !bootSessionResolved) return;
+    if (sessionDegraded && sessionDegradedReason === 'missing_session' && !getInMemoryAccessToken()) {
+      return;
+    }
     const timer = setTimeout(() => {
       loadConversations(searchQuery);
     }, 180);
     return () => clearTimeout(timer);
-  }, [authUser, searchQuery, loadConversations]);
+  }, [
+    authUser,
+    bootSessionResolved,
+    sessionDegraded,
+    sessionDegradedReason,
+    searchQuery,
+    loadConversations,
+  ]);
 
   useEffect(() => {
-    if (!authUser) return;
+    if (!authUser || !bootSessionResolved) return;
+    if (sessionDegraded && sessionDegradedReason === 'missing_session' && !getInMemoryAccessToken()) {
+      return;
+    }
     if (activeConversationId) {
       loadConversationMessages(activeConversationId);
     } else {
       setMessages([]);
     }
-  }, [authUser, activeConversationId, loadConversationMessages]);
+  }, [
+    authUser,
+    bootSessionResolved,
+    sessionDegraded,
+    sessionDegradedReason,
+    activeConversationId,
+    loadConversationMessages,
+  ]);
 
   const uploadSingleAttachment = useCallback(
     async (localId: string, file: File) => {
@@ -1415,7 +1506,12 @@ export default function App() {
     return (
       <AuthView
         onAuthenticated={({ user, token, expiresAt }) => {
+          bootSessionResolvedRef.current = true;
+          sessionDegradedRef.current = false;
+          sessionDegradedReasonRef.current = null;
+          setBootSessionResolved(true);
           setSessionDegraded(false);
+          setSessionDegradedReason(null);
           setActiveSession({ user, token, expiresAt });
           applyAuthenticatedUser(user);
         }}
@@ -1807,7 +1903,7 @@ export default function App() {
           )}
 
           {activeView === 'chat' && showEmptyHome && !isTemporaryChat && (
-            <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1rem,4.5dvh,3.75rem)] pb-4">
+            <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1rem,4.5dvh,3.75rem)] nova-home-empty-shell">
               {/* Welcoming Greeting */}
               <div className="space-y-2 text-left max-w-xl">
                 <h1 className="font-display text-[clamp(1.75rem,4.5vw,2.35rem)] font-semibold tracking-tight text-balance leading-[1.15]">
@@ -1873,7 +1969,7 @@ export default function App() {
         {/* Persistent Bottom Theme Fade */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[calc(88px+env(safe-area-inset-bottom))] z-[15] nova-bottom-fade"
+          className="pointer-events-none absolute inset-x-0 bottom-0 nova-bottom-fade-shell z-[15] nova-bottom-fade"
         />
 
         {/* Bottom Pill-Shaped Capsule Composer */}
@@ -1904,7 +2000,10 @@ export default function App() {
       </div>
 
       {/* Non-blocking Connection Recovery & Offline Banner */}
-      {(!isOnline || bgConn.status !== 'connected') && (
+      {(!isOnline ||
+        bgConn.status === 'offline' ||
+        bgConn.status === 'error' ||
+        (bgConn.status === 'reconnecting' && bgConn.attempt >= 3)) && (
         <div className="fixed top-[max(36px,calc(env(safe-area-inset-top)+26px))] lg:top-3.5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full nova-panel text-xs font-medium inline-flex items-center gap-2.5 shadow-lg">
           {!isOnline || bgConn.status === 'offline' ? (
             <span className="text-amber-300">Offline — viewing cached history</span>

@@ -13,7 +13,7 @@ export const TemporaryChatView: React.FC<TemporaryChatViewProps> = ({
   const mutedText = isLight ? 'text-slate-600' : 'text-slate-400';
 
   return (
-    <div className="flex-1 flex flex-col justify-start max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1rem,4.5dvh,3.75rem)] pb-4">
+    <div className="flex-1 flex flex-col justify-start max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1rem,4.5dvh,3.75rem)] nova-home-empty-shell">
       <div className="space-y-4 text-left max-w-xl">
         <div className="flex items-center justify-start">
           <button

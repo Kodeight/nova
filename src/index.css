@@ -309,6 +309,44 @@
   );
 }
 
+.nova-composer-shell {
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+
+.nova-bottom-fade-shell {
+  height: calc(88px + env(safe-area-inset-bottom));
+}
+
+.nova-home-empty-shell {
+  padding-bottom: 1rem;
+}
+
+.nova-pwa .nova-composer-shell {
+  padding-bottom: max(4px, calc(env(safe-area-inset-bottom) - 28px));
+}
+
+.nova-pwa .nova-bottom-fade-shell {
+  height: calc(56px + max(4px, calc(env(safe-area-inset-bottom) - 28px)));
+}
+
+.nova-pwa .nova-home-empty-shell {
+  padding-bottom: 0.25rem;
+}
+
+@media (display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen) {
+  .nova-composer-shell {
+    padding-bottom: max(4px, calc(env(safe-area-inset-bottom) - 28px));
+  }
+
+  .nova-bottom-fade-shell {
+    height: calc(56px + max(4px, calc(env(safe-area-inset-bottom) - 28px)));
+  }
+
+  .nova-home-empty-shell {
+    padding-bottom: 0.25rem;
+  }
+}
+
 /* Subtle grain overlay to soften atmospheric gradients */
 .nova-grain {
   background-image: radial-gradient(rgba(255, 255, 255, 0.08) 0.6px, transparent 0.6px);
