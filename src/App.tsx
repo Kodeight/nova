@@ -1114,23 +1114,23 @@ export default function App() {
               )}
             </div>
 
-            {/* Right: Mobile Quick New Chat + Mobile Account Icon (No Settings icon) */}
-            <div className="flex items-center gap-1 shrink-0 relative">
-              {messages.length > 0 && activeView === 'chat' && (
-                <button
-                  type="button"
-                  onClick={handleNewConversation}
-                  className={`lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                    isLight ? 'hover:bg-slate-900/5 text-slate-700' : 'hover:bg-white/8 text-slate-200'
-                  }`}
-                  aria-label="New chat"
-                  title="New chat"
-                >
-                  <SquarePen className="w-[18px] h-[18px]" />
-                </button>
-              )}
+            {/* Right: Quick New Chat + Account Icon near each other on PC and mobile */}
+            <div className="flex items-center gap-1.5 shrink-0 relative">
+              <button
+                type="button"
+                onClick={handleNewConversation}
+                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
+                  isLight
+                    ? 'hover:bg-slate-900/5 text-slate-700'
+                    : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
+                }`}
+                aria-label="New chat"
+                title="New chat"
+              >
+                <SquarePen className="w-[18px] h-[18px]" strokeWidth={1.75} />
+              </button>
 
-              <div className="lg:hidden relative">
+              <div className="relative">
                 <button
                   type="button"
                   onClick={() => setMobileAccountOpen((o) => !o)}
@@ -1138,17 +1138,17 @@ export default function App() {
                   aria-haspopup="menu"
                   aria-label="My account"
                   title="My account"
-                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
                     mobileAccountOpen
                       ? isLight
                         ? 'bg-slate-900/8 text-slate-900'
-                        : 'bg-white/10 text-white'
+                        : 'bg-white/12 text-white'
                       : isLight
                         ? 'hover:bg-slate-900/5 text-slate-700'
-                        : 'hover:bg-white/8 text-slate-200'
+                        : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
                   }`}
                 >
-                  <User className="w-[19px] h-[19px]" />
+                  <User className="w-[19px] h-[19px]" strokeWidth={1.75} />
                 </button>
 
                 <AccountMenu

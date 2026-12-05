@@ -138,15 +138,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onNewConversation();
               onCloseMobile();
             }}
-            className={`min-h-[36px] px-3 rounded-xl border flex items-center gap-2 text-xs font-medium transition-colors cursor-pointer nova-focus-ring ${
+            className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
               isLight
                 ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
                 : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
             }`}
             title="New chat"
+            aria-label="New chat"
           >
-            <SquarePen className="w-3.5 h-3.5 shrink-0 text-white" strokeWidth={1.75} />
-            <span className="hidden sm:inline">New chat</span>
+            <SquarePen className="w-4 h-4 shrink-0 text-white" strokeWidth={1.75} />
           </button>
 
           <button

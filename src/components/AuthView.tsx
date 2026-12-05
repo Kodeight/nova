@@ -82,19 +82,19 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
           </p>
         </div>
 
-        <div className="rounded-2xl liquid-glass p-6 sm:p-7 space-y-5 shadow-2xl">
+        <div className="rounded-3xl p-7 sm:p-8 space-y-6 bg-white/[0.05] border border-white/20 shadow-[0_24px_50px_-12px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.4)] backdrop-blur-2xl">
           {/* Mode Switcher */}
-          <div className="grid grid-cols-2 p-1 rounded-xl bg-white/[0.04] border border-white/10">
+          <div className="grid grid-cols-2 p-1 rounded-2xl bg-white/[0.04] border border-white/12 backdrop-blur-md">
             <button
               type="button"
               onClick={() => {
                 setMode('signin');
                 setError(null);
               }}
-              className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+              className={`min-h-[42px] rounded-xl text-sm font-medium transition-all cursor-pointer ${
                 mode === 'signin'
-                  ? 'bg-white/15 text-white shadow-xs border border-white/20 backdrop-blur-md'
-                  : 'text-white/70 hover:text-white'
+                  ? 'bg-white/18 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_2px_8px_rgba(0,0,0,0.25)] border border-white/25 backdrop-blur-lg'
+                  : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
               }`}
             >
               Sign in
@@ -105,10 +105,10 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 setMode('signup');
                 setError(null);
               }}
-              className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+              className={`min-h-[42px] rounded-xl text-sm font-medium transition-all cursor-pointer ${
                 mode === 'signup'
-                  ? 'bg-white/15 text-white shadow-xs border border-white/20 backdrop-blur-md'
-                  : 'text-white/70 hover:text-white'
+                  ? 'bg-white/18 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_2px_8px_rgba(0,0,0,0.25)] border border-white/25 backdrop-blur-lg'
+                  : 'text-white/60 hover:text-white hover:bg-white/[0.04]'
               }`}
             >
               Sign up
@@ -126,7 +126,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Your name"
                   autoComplete="name"
-                  className="w-full min-h-[44px] nova-input px-3.5 text-sm"
+                  className="w-full min-h-[46px] rounded-xl px-4 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-white/50 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
                 />
               </div>
             )}
@@ -140,7 +140,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
                 autoComplete="email"
-                className="w-full min-h-[44px] nova-input px-3.5 text-sm"
+                className="w-full min-h-[46px] rounded-xl px-4 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-white/50 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
               />
             </div>
 
@@ -155,12 +155,12 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
                   autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                  className="w-full min-h-[44px] nova-input pl-3.5 pr-11 text-sm"
+                  className="w-full min-h-[46px] rounded-xl pl-4 pr-11 text-sm text-white placeholder:text-white/35 bg-white/[0.04] border border-white/15 hover:border-white/25 focus:border-white/50 focus:bg-white/[0.08] focus:outline-none backdrop-blur-sm transition-all"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((s) => !s)}
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/70 hover:text-white cursor-pointer"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-white/60 hover:text-white cursor-pointer"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                 >
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -177,7 +177,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             <button
               type="submit"
               disabled={loading}
-              className="w-full min-h-[46px] rounded-xl liquid-glass border border-white/25 hover:bg-white/10 hover:border-white/40 active:scale-[0.99] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md shadow-black/25"
+              className="w-full min-h-[48px] rounded-xl text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-all cursor-pointer bg-white/[0.12] hover:bg-white/[0.20] active:scale-[0.985] disabled:opacity-50 border border-white/30 shadow-[inset_0_1px_1px_rgba(255,255,255,0.6),0_6px_20px_rgba(0,0,0,0.35)] backdrop-blur-xl"
             >
               {loading ? (
                 <>

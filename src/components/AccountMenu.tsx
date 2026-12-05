@@ -54,8 +54,10 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
       ? 'absolute bottom-full left-2 w-[256px] mb-2 z-50 shadow-2xl'
       : 'fixed top-[max(60px,calc(env(safe-area-inset-top)+54px))] right-3 w-[min(280px,calc(100vw-24px))] z-50 shadow-2xl';
 
-  const surfaceClass = isLight ? 'liquid-glass-subtle text-slate-950' : 'liquid-glass text-white';
-  const rowHover = isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/[0.08]';
+  const surfaceClass = isLight
+    ? 'liquid-glass-subtle text-slate-950'
+    : 'bg-white/[0.08] backdrop-blur-2xl border border-white/20 shadow-[0_20px_45px_-10px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.45)] text-white';
+  const rowHover = isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/[0.10]';
   const dividerClass = isLight ? 'border-slate-300/60' : 'border-white/[0.12]';
 
   return (
