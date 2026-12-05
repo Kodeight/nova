@@ -1,13 +1,15 @@
 import React from 'react';
 
 interface AmbientBackdropProps {
-  variant?: 'dark' | 'midnight' | 'light' | 'voice';
+  variant?: 'dark' | 'midnight' | 'light' | 'voice' | 'temporary' | 'temporary-light';
 }
 
 export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({ variant = 'dark' }) => {
-  const isLight = variant === 'light';
+  const isLight = variant === 'light' || variant === 'temporary-light';
   const isMidnight = variant === 'midnight';
   const isVoice = variant === 'voice';
+  const isTempDark = variant === 'temporary';
+  const isTempLight = variant === 'temporary-light';
 
   return (
     <div
@@ -20,41 +22,53 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({ variant = 'dar
           isMidnight ? 'opacity-65' : isVoice ? 'opacity-100' : 'opacity-95'
         }`}
       >
-        {/* Wide top sky-blue / cobalt diffusion dome */}
+        {/* Wide top diffusion dome */}
         <div
           className={`nova-glow-primary ${
-            isLight
-              ? 'nova-glow-primary-light'
-              : isVoice
-                ? 'nova-glow-primary-voice'
-                : 'nova-glow-primary-dark'
+            isTempLight
+              ? 'nova-glow-primary-temporary-light'
+              : isTempDark
+                ? 'nova-glow-primary-temporary'
+                : isLight
+                  ? 'nova-glow-primary-light'
+                  : isVoice
+                    ? 'nova-glow-primary-voice'
+                    : 'nova-glow-primary-dark'
           }`}
         />
 
-        {/* Secondary ice-blue highlight pool drifting slowly */}
+        {/* Secondary highlight pool drifting slowly */}
         <div
           className={`nova-glow-ice ${
-            isLight
-              ? 'nova-glow-ice-light'
-              : isVoice
-                ? 'nova-glow-ice-voice'
-                : 'nova-glow-ice-dark'
+            isTempLight
+              ? 'nova-glow-ice-temporary-light'
+              : isTempDark
+                ? 'nova-glow-ice-temporary'
+                : isLight
+                  ? 'nova-glow-ice-light'
+                  : isVoice
+                    ? 'nova-glow-ice-voice'
+                    : 'nova-glow-ice-dark'
           }`}
         />
 
-        {/* Subtle indigo / deep-cobalt depth halo */}
+        {/* Subtle depth halo */}
         <div
           className={`nova-glow-indigo ${
-            isLight
-              ? 'nova-glow-indigo-light'
-              : isVoice
-                ? 'nova-glow-indigo-voice'
-                : 'nova-glow-indigo-dark'
+            isTempLight
+              ? 'nova-glow-indigo-temporary-light'
+              : isTempDark
+                ? 'nova-glow-indigo-temporary'
+                : isLight
+                  ? 'nova-glow-indigo-light'
+                  : isVoice
+                    ? 'nova-glow-indigo-voice'
+                    : 'nova-glow-indigo-dark'
           }`}
         />
       </div>
 
-      {/* Smooth vertical feathering into #0B0D12 base canvas (zero hard edges or banding) */}
+      {/* Smooth vertical feathering into base canvas (zero hard edges or banding) */}
       <div
         className="absolute inset-0"
         style={{

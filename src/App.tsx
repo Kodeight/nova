@@ -23,6 +23,7 @@ import { ReconnectionScreen } from './components/ReconnectionScreen';
 import { SettingsView } from './components/SettingsView';
 import { SearchView } from './components/SearchView';
 import { Sidebar } from './components/Sidebar';
+import { TemporaryChatView } from './components/TemporaryChatView';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
@@ -1461,11 +1462,15 @@ export default function App() {
       {!hasStartedConversation && (
         <AmbientBackdrop
           variant={
-            isLight
-              ? 'light'
-              : settings.theme === 'midnight'
-                ? 'midnight'
-                : 'dark'
+            isTemporaryChat && activeView === 'chat'
+              ? isLight
+                ? 'temporary-light'
+                : 'temporary'
+              : isLight
+                ? 'light'
+                : settings.theme === 'midnight'
+                  ? 'midnight'
+                  : 'dark'
           }
         />
       )}
@@ -1575,7 +1580,8 @@ export default function App() {
             <div className="flex items-center gap-1.5 shrink-0 relative">
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  e.currentTarget.blur();
                   if (isTemporaryChat) {
                     exitTemporaryChat();
                   } else if (!showEmptyHome) {
@@ -1584,34 +1590,32 @@ export default function App() {
                     startTemporaryChat();
                   }
                 }}
-                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
-                  isTemporaryChat
-                    ? 'bg-blue-600/20 text-blue-400 border border-blue-500/35 hover:bg-blue-600/30 hover:text-blue-300'
-                    : isLight
-                      ? 'hover:bg-slate-900/5 text-slate-700'
-                      : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
+                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer active:opacity-70 nova-focus-ring ${
+                  isLight
+                    ? 'text-slate-700 [@media(hover:hover)]:hover:bg-slate-900/5 [@media(hover:hover)]:hover:text-slate-950'
+                    : 'text-white/85 [@media(hover:hover)]:hover:bg-white/[0.08] [@media(hover:hover)]:hover:text-white'
                 }`}
                 aria-label={
                   isTemporaryChat
-                    ? 'Temporary chat active (click to exit to normal chat)'
+                    ? 'Close temporary chat'
                     : !showEmptyHome
                       ? 'New chat'
                       : 'Start temporary chat'
                 }
                 title={
                   isTemporaryChat
-                    ? 'Temporary chat active (click to exit to normal chat)'
+                    ? 'Close temporary chat'
                     : !showEmptyHome
                       ? 'New chat'
                       : 'Start temporary chat'
                 }
               >
                 {isTemporaryChat ? (
-                  <TemporaryChatIcon className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                  <TemporaryChatIcon className="w-[22px] h-[22px]" strokeWidth={1.85} />
                 ) : !showEmptyHome ? (
                   <SquarePen className="w-[18px] h-[18px]" strokeWidth={1.75} />
                 ) : (
-                  <TemporaryChatIcon className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                  <TemporaryChatIcon className="w-[22px] h-[22px]" strokeWidth={1.85} />
                 )}
               </button>
             </div>
@@ -1754,25 +1758,55 @@ export default function App() {
             />
           )}
 
-          {activeView === 'chat' && isTemporaryChat && (
-            <div className="mx-auto max-w-3xl w-full px-5 sm:px-6 pt-3">
-              <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-blue-600/15 border border-blue-500/35 text-blue-200 text-xs shadow-sm">
-                <div className="flex items-center gap-2.5">
-                  <TemporaryChatIcon className="w-4 h-4 text-blue-400 shrink-0" />
-                  <span>Temporary chat active — messages won't be saved to your history.</span>
+          {activeView === 'chat' && isTemporaryChat && !showEmptyHome && (
+            <div className="mx-auto max-w-3xl w-full px-5 sm:px-6 pt-2">
+              <div
+                className={`flex items-center justify-between gap-3 pb-2.5 border-b text-xs ${
+                  isLight
+                    ? 'border-slate-200/80 text-slate-600'
+                    : 'border-white/[0.08] text-slate-400'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <TemporaryChatIcon className="w-4 h-4 shrink-0" strokeWidth={1.8} />
+                  <span className={isLight ? 'text-slate-800 font-medium' : 'text-slate-200 font-medium'}>
+                    Temporary chat
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="truncate">Not saved to history</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => exitTemporaryChat()}
-                  className="text-blue-300 hover:text-white underline cursor-pointer shrink-0 font-medium"
-                >
-                  Turn off
-                </button>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startTemporaryChat()}
+                    className={`cursor-pointer transition-colors whitespace-nowrap ${
+                      isLight ? 'hover:text-slate-950' : 'hover:text-white'
+                    }`}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exitTemporaryChat()}
+                    className={`cursor-pointer font-medium transition-colors whitespace-nowrap ${
+                      isLight ? 'text-slate-900 hover:text-slate-700' : 'text-white hover:text-slate-300'
+                    }`}
+                  >
+                    Exit
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
-          {activeView === 'chat' && showEmptyHome && (
+          {activeView === 'chat' && showEmptyHome && isTemporaryChat && (
+            <TemporaryChatView
+              isLight={isLight}
+              onExitTemporaryChat={exitTemporaryChat}
+            />
+          )}
+
+          {activeView === 'chat' && showEmptyHome && !isTemporaryChat && (
             <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1rem,4.5dvh,3.75rem)] pb-4">
               {/* Welcoming Greeting */}
               <div className="space-y-2 text-left max-w-xl">
