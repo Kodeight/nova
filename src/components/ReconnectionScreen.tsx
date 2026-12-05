@@ -37,7 +37,7 @@ export const ReconnectionScreen: React.FC<ReconnectionScreenProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 w-full overflow-hidden flex flex-col items-center justify-center pt-[max(24px,calc(env(safe-area-inset-top)+8px))] pb-[max(28px,calc(env(safe-area-inset-bottom)+12px))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))] ${
+      className={`fixed inset-0 w-full overflow-hidden flex flex-col items-center justify-center pt-[max(34px,calc(env(safe-area-inset-top)+24px))] pb-[max(28px,calc(env(safe-area-inset-bottom)+12px))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))] ${
         isLight ? 'nova-atmosphere-light text-slate-900' : 'nova-atmosphere-dark text-white'
       }`}
     >

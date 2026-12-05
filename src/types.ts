@@ -133,5 +133,5 @@ export interface UploadedAttachment extends MessageAttachmentRef {
   metadata?: Record<string, unknown>;
 }
 
-export type ActiveView = 'chat' | 'projects' | 'create' | 'memory' | 'settings';
+export type ActiveView = 'chat' | 'projects' | 'create' | 'memory' | 'settings' | 'search';
 export type SettingsSection = 'account' | 'preferences' | 'ai' | 'data' | 'about';

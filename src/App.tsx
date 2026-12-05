@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Code2,
   Compass,
+  EyeOff,
   FileSpreadsheet,
   ImagePlus,
   Loader2,
@@ -20,6 +21,7 @@ import { MemoryView } from './components/MemoryView';
 import { ProjectsView } from './components/ProjectsView';
 import { ReconnectionScreen } from './components/ReconnectionScreen';
 import { SettingsView } from './components/SettingsView';
+import { SearchView } from './components/SearchView';
 import { Sidebar } from './components/Sidebar';
 import { VoiceModeOverlay } from './components/VoiceModeOverlay';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -101,6 +103,12 @@ const SUGGESTIONS = [
     prompt: '',
     icon: <ImagePlus className="w-4 h-4 text-white shrink-0" />,
   },
+  {
+    label: 'Start a temporary chat',
+    action: 'temporary' as const,
+    prompt: '',
+    icon: <EyeOff className="w-4 h-4 text-white shrink-0" />,
+  },
 ];
 
 export default function App() {
@@ -132,6 +140,7 @@ export default function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('preferences');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
+  const [isTemporaryChat, setIsTemporaryChat] = useState(false);
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
 
   const [settings, setSettings] = useState<NovaSettings>(DEFAULT_SETTINGS);
@@ -295,6 +304,12 @@ export default function App() {
     ok: boolean;
     reason?: ConnectionFailureReason;
   }> => {
+    const cachedUser = getOfflineCachedUser();
+    if (cachedUser && !authUser) {
+      applyAuthenticatedUser(cachedUser);
+      setAuthChecking(false);
+    }
+
     try {
       const result = await restoreSessionOnBoot();
       if (result.status === 'authenticated') {
@@ -302,11 +317,13 @@ export default function App() {
         return { ok: true };
       }
       if (result.status === 'unauthenticated') {
-        clearAuthState();
+        if (!cachedUser) {
+          clearAuthState();
+        } else {
+          applyAuthenticatedUser(cachedUser);
+        }
         return { ok: true };
       }
-      // Offline or transient network error on PWA boot: preserve authenticated shell if user was signed in
-      const cachedUser = getOfflineCachedUser();
       if (cachedUser) {
         applyAuthenticatedUser(cachedUser);
         return { ok: true };
@@ -317,7 +334,7 @@ export default function App() {
     } finally {
       setAuthChecking(false);
     }
-  }, [applyAuthenticatedUser, clearAuthState]);
+  }, [applyAuthenticatedUser, clearAuthState, authUser]);
 
   useEffect(() => {
     attemptBootRestore();
@@ -423,6 +440,12 @@ export default function App() {
   // Sync active conversation ID in URL hash and per-user sessionStorage
   useEffect(() => {
     if (!authUser) return;
+    if (isTemporaryChat) {
+      if (window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+      return;
+    }
     const convStorageKey = `nova_active_conv_${authUser.id}`;
     try {
       if (activeConversationId) {
@@ -434,11 +457,14 @@ export default function App() {
       // Ignore
     }
     if (activeConversationId) {
-      window.history.replaceState(null, '', `#c=${activeConversationId}`);
+      const targetHash = `#c=${activeConversationId}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, '', targetHash);
+      }
     } else if (window.location.hash) {
       window.history.replaceState(null, '', window.location.pathname);
     }
-  }, [authUser, activeConversationId]);
+  }, [authUser, activeConversationId, isTemporaryChat]);
 
   const loadSettingsAndCapabilities = useCallback(async () => {
     const targetUserId = authUser?.id;
@@ -780,6 +806,10 @@ export default function App() {
         body: JSON.stringify({
           ...payload,
           projectId: activeProjectId,
+          isTemporaryChat,
+          priorMessages: isTemporaryChat
+            ? messages.map((m) => ({ role: m.role, content: m.content }))
+            : undefined,
         }),
       });
 
@@ -817,7 +847,7 @@ export default function App() {
             };
 
             if (parsed.type === 'init') {
-              if (parsed.conversationId) {
+              if (parsed.conversationId && !isTemporaryChat) {
                 resolvedConvId = parsed.conversationId;
                 setActiveConversationId(parsed.conversationId);
               }
@@ -848,8 +878,10 @@ export default function App() {
               });
               setStreamingText('');
               bgReconnRef.current?.stop();
-              loadConversations(searchQuery);
-              loadMemories();
+              if (!isTemporaryChat) {
+                loadConversations(searchQuery);
+                loadMemories();
+              }
             } else if (parsed.type === 'error') {
               setErrorBanner(parsed.message || 'Unable to generate a response right now.');
             }
@@ -1020,11 +1052,32 @@ export default function App() {
     });
   };
 
-  const handleNewConversation = () => {
+  const handleNewConversation = (keepTemporaryMode = false) => {
     if (isStreaming) handleStop();
     setActiveConversationId(null);
     setMessages([]);
     setErrorBanner(null);
+    setActiveView('chat');
+    if (!keepTemporaryMode) {
+      setIsTemporaryChat(false);
+    }
+  };
+
+  const startTemporaryChat = () => {
+    if (isStreaming) handleStop();
+    setActiveConversationId(null);
+    setMessages([]);
+    setErrorBanner(null);
+    setIsTemporaryChat(true);
+    setActiveView('chat');
+  };
+
+  const exitTemporaryChat = () => {
+    if (isStreaming) handleStop();
+    setActiveConversationId(null);
+    setMessages([]);
+    setErrorBanner(null);
+    setIsTemporaryChat(false);
     setActiveView('chat');
   };
 
@@ -1196,6 +1249,11 @@ export default function App() {
         projects={projects}
         activeProjectId={activeProjectId}
         onSelectProject={setActiveProjectId}
+        isTemporaryChat={isTemporaryChat}
+        onStartTemporaryChat={() => {
+          setVoiceOpen(false);
+          startTemporaryChat();
+        }}
         isLight={isLight}
       />
 
@@ -1229,57 +1287,49 @@ export default function App() {
               )}
             </div>
 
-            {/* Right: Quick New Chat + Account Icon aligned on the exact same horizontal baseline */}
+            {/* Right: Dynamic Top-Right Action Button (New Chat <-> Temporary Chat) */}
             <div className="flex items-center gap-1.5 shrink-0 relative">
               <button
                 type="button"
-                onClick={handleNewConversation}
+                onClick={() => {
+                  if (isTemporaryChat) {
+                    exitTemporaryChat();
+                  } else if (!showEmptyHome) {
+                    handleNewConversation(false);
+                  } else {
+                    startTemporaryChat();
+                  }
+                }}
                 className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
-                  isLight
-                    ? 'hover:bg-slate-900/5 text-slate-700'
-                    : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
+                  isTemporaryChat
+                    ? 'bg-blue-600/20 text-blue-400 border border-blue-500/35 hover:bg-blue-600/30 hover:text-blue-300'
+                    : isLight
+                      ? 'hover:bg-slate-900/5 text-slate-700'
+                      : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
                 }`}
-                aria-label="New chat"
-                title="New chat"
+                aria-label={
+                  isTemporaryChat
+                    ? 'Temporary chat active (click to exit to normal chat)'
+                    : !showEmptyHome
+                      ? 'New chat'
+                      : 'Start temporary chat'
+                }
+                title={
+                  isTemporaryChat
+                    ? 'Temporary chat active (click to exit to normal chat)'
+                    : !showEmptyHome
+                      ? 'New chat'
+                      : 'Start temporary chat'
+                }
               >
-                <SquarePen className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                {isTemporaryChat ? (
+                  <EyeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                ) : !showEmptyHome ? (
+                  <SquarePen className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                ) : (
+                  <EyeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                )}
               </button>
-
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setMobileAccountOpen((o) => !o)}
-                  aria-expanded={mobileAccountOpen}
-                  aria-haspopup="menu"
-                  aria-label="My account"
-                  title="My account"
-                  className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
-                    mobileAccountOpen
-                      ? isLight
-                        ? 'bg-slate-900/8 text-slate-900'
-                        : 'bg-white/12 text-white'
-                      : isLight
-                        ? 'hover:bg-slate-900/5 text-slate-700'
-                        : 'hover:bg-white/[0.08] text-white/80 hover:text-white'
-                  }`}
-                >
-                  <User className="w-[19px] h-[19px]" strokeWidth={1.75} />
-                </button>
-
-                <AccountMenu
-                  open={mobileAccountOpen}
-                  variant="mobile-dropdown"
-                  user={authUser}
-                  isLight={isLight}
-                  onOpenSettings={(section) => openSettings(section || 'preferences')}
-                  onOpenMemory={() => {
-                    setMobileAccountOpen(false);
-                    setActiveView('memory');
-                  }}
-                  onSignOut={handleSignOut}
-                  onClose={() => setMobileAccountOpen(false)}
-                />
-              </div>
             </div>
           </div>
         </header>
@@ -1325,6 +1375,27 @@ export default function App() {
               key={`create-${authUser.id}`}
               imageCapability={imageCap}
               initialPrompt={createInitialPrompt}
+              isLight={isLight}
+            />
+          )}
+
+          {activeView === 'search' && (
+            <SearchView
+              key={`search-${authUser.id}`}
+              conversations={conversations}
+              activeConversationId={activeConversationId}
+              onSelectConversation={(id) => {
+                setActiveConversationId(id);
+                setActiveView('chat');
+              }}
+              onDeleteConversation={async (id) => {
+                await apiFetch(`/api/conversations/${id}`, { method: 'DELETE' });
+                if (activeConversationId === id) {
+                  handleNewConversation();
+                }
+                loadConversations();
+              }}
+              onClose={() => setActiveView('chat')}
               isLight={isLight}
             />
           )}
@@ -1391,6 +1462,24 @@ export default function App() {
             />
           )}
 
+          {activeView === 'chat' && isTemporaryChat && (
+            <div className="mx-auto max-w-3xl w-full px-5 sm:px-6 pt-3">
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-blue-600/15 border border-blue-500/35 text-blue-200 text-xs shadow-sm">
+                <div className="flex items-center gap-2.5">
+                  <EyeOff className="w-4 h-4 text-blue-400 shrink-0" />
+                  <span>Temporary chat active — messages won't be saved to your history.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => exitTemporaryChat()}
+                  className="text-blue-300 hover:text-white underline cursor-pointer shrink-0 font-medium"
+                >
+                  Turn off
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeView === 'chat' && showEmptyHome && (
             <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1rem,4.5dvh,3.75rem)] pb-4">
               {/* Welcoming Greeting */}
@@ -1417,6 +1506,8 @@ export default function App() {
                       onClick={() => {
                         if (s.action === 'create') {
                           setActiveView('create');
+                        } else if (s.action === 'temporary') {
+                          startTemporaryChat();
                         } else {
                           setComposerText(s.prompt);
                         }
@@ -1491,7 +1582,7 @@ export default function App() {
 
       {/* Non-blocking Connection Recovery & Offline Banner */}
       {(!isOnline || bgConn.status !== 'connected') && (
-        <div className="fixed top-[max(14px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full nova-panel text-xs font-medium inline-flex items-center gap-2.5 shadow-lg">
+        <div className="fixed top-[max(36px,calc(env(safe-area-inset-top)+26px))] lg:top-3.5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full nova-panel text-xs font-medium inline-flex items-center gap-2.5 shadow-lg">
           {!isOnline || bgConn.status === 'offline' ? (
             <span className="text-amber-300">Offline — viewing cached history</span>
           ) : bgConn.status === 'reconnecting' ? (

@@ -121,11 +121,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
       <div className="relative z-10 w-full max-w-sm space-y-7 my-auto">
         <div className="text-center space-y-2">
           <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white">
-            {mode === 'signin'
-              ? initialRemembered.name
-                ? `Welcome back, ${initialRemembered.name}.`
-                : 'Welcome back.'
-              : 'Create your account.'}
+            {mode === 'signin' ? 'Welcome back.' : 'Create your account.'}
           </h1>
           <p className="text-sm text-slate-300">
             {mode === 'signin'

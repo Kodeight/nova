@@ -4,6 +4,7 @@ import {
   Check,
   ChevronUp,
   Download,
+  EyeOff,
   FolderKanban,
   ImagePlus,
   MessageSquare,
@@ -40,6 +41,8 @@ interface SidebarProps {
   projects: ProjectItem[];
   activeProjectId: string | null;
   onSelectProject: (id: string | null) => void;
+  isTemporaryChat?: boolean;
+  onStartTemporaryChat?: () => void;
   isLight?: boolean;
 }
 
@@ -77,6 +80,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   projects,
   activeProjectId,
   onSelectProject,
+  isTemporaryChat = false,
+  onStartTemporaryChat,
   isLight = false,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -138,6 +143,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => {
+              onSelectView('search');
+              onCloseMobile();
+            }}
+            className={`min-h-[42px] min-w-[42px] lg:min-h-[38px] lg:min-w-[38px] lg:w-9 lg:h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+              isLight
+                ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
+                : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
+            }`}
+            title="Search chats"
+            aria-label="Search chats"
+          >
+            <Search className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               onNewConversation();
               onCloseMobile();
             }}
@@ -150,6 +172,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
             aria-label="New chat"
           >
             <SquarePen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onStartTemporaryChat?.();
+              onCloseMobile();
+            }}
+            className={`min-h-[42px] min-w-[42px] lg:min-h-[38px] lg:min-w-[38px] lg:w-9 lg:h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+              isTemporaryChat
+                ? 'bg-blue-600 text-white border-blue-400/40 shadow-xs'
+                : isLight
+                  ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
+                  : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
+            }`}
+            title={isTemporaryChat ? 'Temporary chat active' : 'Start temporary chat'}
+            aria-label="Temporary chat"
+          >
+            <EyeOff className="w-4 h-4 shrink-0" strokeWidth={1.75} />
           </button>
 
           <button
@@ -361,37 +402,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Anchored Footer: Search History + Install PWA + My Account Row */}
+      {/* Anchored Footer: Install PWA + My Account Row */}
       <div className="relative px-3.5 pt-1.5 space-y-1.5 pb-[max(12px,env(safe-area-inset-bottom))] shrink-0">
-        {/* Search History */}
-        <div
-          className={`flex items-center gap-2.5 px-3 h-10 rounded-xl border text-xs transition-colors ${
-            isLight
-              ? 'bg-slate-100/80 border-slate-200/80 text-slate-800 focus-within:border-blue-500 focus-within:bg-white'
-              : 'bg-white/[0.04] border-white/10 text-white focus-within:border-white/30 focus-within:bg-white/[0.07]'
-          }`}
-        >
-          <Search className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-400' : 'text-white/50'}`} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search chats"
-            className={`w-full bg-transparent outline-none text-xs ${
-              isLight ? 'text-slate-900 placeholder:text-slate-400' : 'text-white placeholder:text-white/40'
-            }`}
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => onSearchChange('')}
-              className={`cursor-pointer ${isLight ? 'text-slate-400 hover:text-slate-700' : 'text-white/50 hover:text-white'}`}
-              aria-label="Clear search"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
 
         <AccountMenu
           open={accountMenuOpen}
@@ -431,7 +443,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* My Account Entry — Simple User Icon, No Profile Picture, Entire Row Clickable */}
         <button
           type="button"
-          onClick={() => setAccountMenuOpen((o) => !o)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setAccountMenuOpen((o) => !o);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
           aria-expanded={accountMenuOpen}
           aria-haspopup="menu"
           className={`w-full min-h-[44px] px-3 py-1.5 rounded-xl flex items-center justify-between gap-3 text-left transition-colors cursor-pointer nova-focus-ring ${
@@ -529,6 +545,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <SquarePen className="w-4 h-4" strokeWidth={1.75} />
         </button>
+
+        <button
+          type="button"
+          onClick={() => onStartTemporaryChat?.()}
+          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+            isTemporaryChat
+              ? 'bg-blue-600 text-white border-blue-400/40 shadow-xs'
+              : isLight
+                ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
+                : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
+          }`}
+          title={isTemporaryChat ? 'Temporary chat active' : 'Temporary chat'}
+          aria-label="Temporary chat"
+        >
+          <EyeOff className="w-4 h-4" strokeWidth={1.75} />
+        </button>
       </div>
 
       {/* Middle: Navigation view icons */}
@@ -572,7 +604,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         />
         <button
           type="button"
-          onClick={() => setAccountMenuOpen((o) => !o)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setAccountMenuOpen((o) => !o);
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
           className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
             accountMenuOpen && desktopCollapsed
               ? isLight

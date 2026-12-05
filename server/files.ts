@@ -399,7 +399,9 @@ export async function processUploadedFile(
   file: Express.Multer.File
 ): Promise<AttachmentRecord> {
   const id = crypto.randomUUID();
-  const originalName = path.basename(file.originalname || 'attachment');
+  const rawName = file.originalname || 'attachment';
+  const fixedName = Buffer.from(rawName, 'latin1').toString('utf8');
+  const originalName = path.basename(fixedName);
   const ext = path.extname(originalName).toLowerCase();
   const category = classifyFile(originalName, file.mimetype);
   const storedFilename = `${id}${ext || '.bin'}`;

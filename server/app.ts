@@ -76,6 +76,7 @@ import {
   generateQuickText,
   getRegisteredProviders,
   streamChatWithOrchestration,
+  type ChatTurnInput,
 } from './providers.ts';
 
 const TMP_UPLOAD_DIR = (() => {
@@ -887,61 +888,77 @@ app.post('/api/audio/tts/stream', requireAuth, async (req: AuthenticatedRequest,
 // Streaming Chat Endpoint (SSE) scoped per authenticated user
 app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
-  const {
-    conversationId: reqConvId,
-    clientConversationId,
-    clientMessageId,
-    content,
-    attachmentIds = [],
-    preferredProviderId,
-    editMessageId,
-    regenerateFromMessageId,
-    projectId,
-    voiceMode,
-  } = req.body ?? {};
+    const {
+      conversationId: reqConvId,
+      clientConversationId,
+      clientMessageId,
+      content,
+      attachmentIds = [],
+      preferredProviderId,
+      editMessageId,
+      regenerateFromMessageId,
+      projectId,
+      voiceMode,
+      isTemporaryChat: reqIsTemp,
+      temporaryChat,
+      priorMessages,
+    } = req.body ?? {};
 
-  const abortController = new AbortController();
-  res.on('close', () => {
-    if (!res.writableEnded) {
-      abortController.abort();
-    }
-  });
+    const isTemp = Boolean(reqIsTemp || temporaryChat);
 
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
+    const abortController = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
 
-  const sendEvent = (data: Record<string, unknown>) => {
-    if (!res.writableEnded) {
-      res.write(`data: ${JSON.stringify(data)}\n\n`);
-    }
-  };
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
 
-  try {
-    const settings = getSettings(userId);
-    const lookupConvId = reqConvId ? String(reqConvId) : clientConversationId ? String(clientConversationId) : '';
-    let conversation = lookupConvId ? getConversation(lookupConvId, userId) : null;
-    if (!conversation) {
-      const safeClientConvId =
-        typeof clientConversationId === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(clientConversationId)
-          ? clientConversationId
-          : undefined;
-      const safeProjectId =
-        typeof projectId === 'string' && projectId && getProject(projectId, userId)
-          ? projectId
-          : null;
-      conversation = createConversation(userId, {
-        id: safeClientConvId,
-        title: 'New conversation',
-        projectId: safeProjectId,
-        modelPreference: preferredProviderId || settings.primaryProvider || 'auto',
-      });
-    }
+    const sendEvent = (data: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      }
+    };
 
-    let userText = typeof content === 'string' ? content.trim() : '';
-    let activeAttachmentIds: string[] = Array.isArray(attachmentIds) ? attachmentIds : [];
+    try {
+      const settings = getSettings(userId);
+      let conversation: { id: string; title: string; projectId: string | null; summary?: string };
+      if (isTemp) {
+        conversation = {
+          id: 'temporary',
+          title: 'Temporary Chat',
+          projectId: null,
+          summary: '',
+        };
+      } else {
+        const lookupConvId = reqConvId ? String(reqConvId) : clientConversationId ? String(clientConversationId) : '';
+        let found = lookupConvId ? getConversation(lookupConvId, userId) : null;
+        if (!found) {
+          const safeClientConvId =
+            typeof clientConversationId === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(clientConversationId)
+              ? clientConversationId
+              : undefined;
+          const safeProjectId =
+            typeof projectId === 'string' && projectId && getProject(projectId, userId)
+              ? projectId
+              : null;
+          found = createConversation(userId, {
+            id: safeClientConvId,
+            title: 'New conversation',
+            projectId: safeProjectId,
+            modelPreference: preferredProviderId || settings.primaryProvider || 'auto',
+          });
+        }
+        conversation = found;
+      }
+
+      let userText = typeof content === 'string' ? content.trim() : '';
+      let activeAttachmentIds: string[] = Array.isArray(attachmentIds) ? attachmentIds : [];
 
     if (editMessageId && typeof editMessageId === 'string') {
       const targetMsg = getMessage(editMessageId, userId);
@@ -996,24 +1013,39 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
         typeof clientMessageId === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(clientMessageId)
           ? clientMessageId
           : undefined;
-      const existingMsg = safeClientMsgId ? getMessage(safeClientMsgId, userId) : null;
-      if (existingMsg && existingMsg.conversationId === conversation.id) {
-        // Re-using previously persisted message on retry: clean up any partial turns after it so retry never duplicates
-        deleteMessagesFrom(conversation.id, userId, existingMsg.createdAt + 1);
-        savedUserMsg = existingMsg;
-      } else {
-        savedUserMsg = createMessage(userId, {
-          id: safeClientMsgId,
-          conversationId: conversation.id,
-          role: 'user',
+      if (isTemp) {
+        savedUserMsg = {
+          id: safeClientMsgId || `temp-msg-${crypto.randomUUID()}`,
+          userId,
+          conversationId: 'temporary',
+          role: 'user' as const,
           content: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).'),
           attachments: attachmentRefs,
-        });
+          providerId: null,
+          modelId: null,
+          grounding: [],
+          generatedImages: [],
+          createdAt: Date.now(),
+        };
+      } else {
+        const existingMsg = safeClientMsgId ? getMessage(safeClientMsgId, userId) : null;
+        if (existingMsg && existingMsg.conversationId === conversation.id) {
+          // Re-using previously persisted message on retry: clean up any partial turns after it so retry never duplicates
+          deleteMessagesFrom(conversation.id, userId, existingMsg.createdAt + 1);
+          savedUserMsg = existingMsg;
+        } else {
+          savedUserMsg = createMessage(userId, {
+            id: safeClientMsgId,
+            conversationId: conversation.id,
+            role: 'user',
+            content: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).'),
+            attachments: attachmentRefs,
+          });
+        }
       }
     }
 
-    const allMsgs = listMessages(conversation.id, userId);
-    if (conversation.title === 'New conversation' && (userText || attachmentRefs[0])) {
+    if (!isTemp && conversation.title === 'New conversation' && (userText || attachmentRefs[0])) {
       const seedText = userText || attachmentRefs[0].originalName;
       const quickTitle = seedText.replace(/\s+/g, ' ').slice(0, 48);
       updateConversation(conversation.id, userId, { title: quickTitle });
@@ -1039,31 +1071,52 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
       userMessage: savedUserMsg,
     });
 
-    const { summary, recentMessages } = await summarizeOlderMessagesIfNeeded(
-      userId,
-      conversation,
-      allMsgs
-    );
-    const activeProject = conversation.projectId
+    let turns: ChatTurnInput[];
+    let conversationSummary = '';
+
+    if (isTemp) {
+      const tempTurns: ChatTurnInput[] = [];
+      if (Array.isArray(priorMessages)) {
+        for (const pm of priorMessages.slice(-20)) {
+          if (pm && (pm.role === 'user' || pm.role === 'assistant')) {
+            tempTurns.push({ role: pm.role, text: String(pm.content || '').slice(0, 10000) });
+          }
+        }
+      }
+      tempTurns.push({ role: 'user', text: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).') });
+      turns = tempTurns;
+    } else {
+      const allMsgs = listMessages(conversation.id, userId);
+      const { summary, recentMessages } = await summarizeOlderMessagesIfNeeded(
+        userId,
+        conversation as any,
+        allMsgs
+      );
+      conversationSummary = summary;
+      turns = buildTurnsWithTokenBudget(recentMessages);
+    }
+
+    const activeProject = !isTemp && conversation.projectId
       ? getProject(conversation.projectId, userId)
       : null;
-    const memories = await retrieveRelevantMemories(
-      userId,
-      userText,
-      conversation.projectId,
-      8
-    );
+    const memories = isTemp
+      ? []
+      : await retrieveRelevantMemories(
+          userId,
+          userText,
+          conversation.projectId,
+          8
+        );
     const systemInstruction = buildNovaSystemInstruction({
       userName: settings.userName || req.user!.name,
       language: settings.language,
       responseStyle: settings.responseStyle,
       memories,
       project: activeProject,
-      conversationSummary: summary,
+      conversationSummary,
       voiceMode: Boolean(voiceMode),
     });
 
-    const turns = buildTurnsWithTokenBudget(recentMessages);
     const attachmentBundle = buildAttachmentPartsForPrompt(userId, activeAttachmentIds);
 
     if (turns.length > 0 && turns[turns.length - 1].role === 'user') {
@@ -1101,17 +1154,29 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
       },
     });
 
-    const savedAssistantMsg = createMessage(userId, {
-      conversationId: conversation.id,
-      role: 'assistant',
-      content: result.fullText,
-      // Stored internally in DB for diagnostics, omitted in client SSE & chat payload
-      providerId: result.providerId,
-      modelId: result.modelId,
-      grounding: result.grounding,
-    });
+    const savedAssistantMsg = isTemp
+      ? {
+          id: `temp-ast-${crypto.randomUUID()}`,
+          userId,
+          conversationId: 'temporary',
+          role: 'assistant' as const,
+          content: result.fullText,
+          providerId: result.providerId,
+          modelId: result.modelId,
+          grounding: result.grounding,
+          generatedImages: [],
+          createdAt: Date.now(),
+        }
+      : createMessage(userId, {
+          conversationId: conversation.id,
+          role: 'assistant',
+          content: result.fullText,
+          providerId: result.providerId,
+          modelId: result.modelId,
+          grounding: result.grounding,
+        });
 
-    if (settings.enableMemoryExtraction && userText) {
+    if (!isTemp && settings.enableMemoryExtraction && userText) {
       maybeExtractMemories(
         userId,
         userText,
@@ -1128,7 +1193,7 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
         providerId: null,
         modelId: null,
       },
-      conversationTitle: getConversation(conversation.id, userId)?.title ?? conversation.title,
+      conversationTitle: isTemp ? 'Temporary Chat' : (getConversation(conversation.id, userId)?.title ?? conversation.title),
     });
     res.end();
   } catch (err) {

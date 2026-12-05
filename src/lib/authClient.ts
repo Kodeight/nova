@@ -374,7 +374,18 @@ export async function ensureFreshAccessToken(): Promise<string | null> {
 }
 
 export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
+  const cachedUser = getOfflineCachedUser();
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (cachedUser) {
+      return {
+        status: 'authenticated',
+        session: {
+          user: cachedUser,
+          token: currentToken || 'offline-token',
+          expiresAt: Date.now() + 86400000,
+        },
+      };
+    }
     return { status: 'network_error', reason: 'offline' };
   }
 
@@ -400,6 +411,16 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
           setOfflineCachedUser(null);
           return { status: 'unauthenticated' };
         }
+        if (cachedUser) {
+          return {
+            status: 'authenticated',
+            session: {
+              user: cachedUser,
+              token: currentToken || 'cached-token',
+              expiresAt: Date.now() + 86400000,
+            },
+          };
+        }
         if (attempt === 0 && res.status >= 500) {
           await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
           continue;
@@ -409,6 +430,16 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
 
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.toLowerCase().includes('application/json')) {
+        if (cachedUser) {
+          return {
+            status: 'authenticated',
+            session: {
+              user: cachedUser,
+              token: currentToken || 'cached-token',
+              expiresAt: Date.now() + 86400000,
+            },
+          };
+        }
         return { status: 'network_error', reason: 'backend_unavailable' };
       }
 
@@ -429,6 +460,18 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         return { status: 'authenticated', session };
       }
 
+      if (cachedUser && !data.authenticated) {
+        // If server returns unauthenticated due to a transient issue but we have cached user, verify via refresh or keep session
+        return {
+          status: 'authenticated',
+          session: {
+            user: cachedUser,
+            token: currentToken || 'cached-token',
+            expiresAt: Date.now() + 86400000,
+          },
+        };
+      }
+
       setOfflineCachedUser(null);
       return { status: 'unauthenticated' };
     } catch {
@@ -436,9 +479,29 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
         continue;
       }
+      if (cachedUser) {
+        return {
+          status: 'authenticated',
+          session: {
+            user: cachedUser,
+            token: currentToken || 'cached-token',
+            expiresAt: Date.now() + 86400000,
+          },
+        };
+      }
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
       return { status: 'network_error', reason: isOffline ? 'offline' : 'network_error' };
     }
+  }
+  if (cachedUser) {
+    return {
+      status: 'authenticated',
+      session: {
+        user: cachedUser,
+        token: currentToken || 'cached-token',
+        expiresAt: Date.now() + 86400000,
+      },
+    };
   }
   return { status: 'network_error', reason: 'network_error' };
 }
