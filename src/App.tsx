@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Code2,
   Compass,
   FileSpreadsheet,
@@ -9,6 +10,7 @@ import {
   Menu,
   SquarePen,
   User,
+  WifiOff,
 } from 'lucide-react';
 import { TemporaryChatIcon } from './components/TemporaryChatIcon';
 import { AccountMenu } from './components/AccountMenu';
@@ -50,7 +52,7 @@ import {
   type ConnectionFailureReason,
   type ConnectionSnapshot,
 } from './lib/connectionManager';
-import { unlockVoiceOutputContext } from './lib/voiceAudio';
+import { unlockVoiceContexts } from './lib/voiceAudio';
 import { inferAttachmentCategory } from './lib/attachmentUtils';
 import type {
   ActiveView,
@@ -172,6 +174,8 @@ export default function App() {
     ? `nova_draft_att_${authUser.id}_${activeConversationId || 'new'}`
     : null;
   const [composerText, setComposerText] = useState('');
+  const composerTextRef = useRef('');
+  composerTextRef.current = composerText;
   const [pendingAttachments, setPendingAttachments] = useState<ComposerAttachmentItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -1330,8 +1334,8 @@ export default function App() {
     }
   };
 
-  const handleSend = async () => {
-    const text = composerText.trim();
+  const handleSend = async (overrideText?: string) => {
+    const text = (overrideText ?? composerTextRef.current).trim();
     const hasUploading = pendingAttachments.some((a) => a.status === 'uploading');
     const readyItems = pendingAttachments.filter((a) => a.status === 'ready' && a.uploaded);
     const readyAttachments = readyItems.map((a) => a.uploaded!);
@@ -1473,10 +1477,10 @@ export default function App() {
         }
         return next;
       });
-      loadConversations(searchQuery);
+      loadConversations(searchQueryRef.current);
       loadMemories();
     },
-    [loadConversations, loadMemories, searchQuery]
+    [loadConversations, loadMemories]
   );
 
   if (authChecking) {
@@ -1977,7 +1981,10 @@ export default function App() {
           <Composer
             key={`composer-${authUser.id}`}
             value={composerText}
-            onChange={setComposerText}
+            onChange={(val) => {
+              composerTextRef.current = val;
+              setComposerText(val);
+            }}
             attachments={pendingAttachments}
             onUploadFiles={handleUploadFiles}
             onRemoveAttachment={handleRemoveAttachment}
@@ -1986,7 +1993,7 @@ export default function App() {
             onSend={handleSend}
             onStop={handleStop}
             onOpenVoice={() => {
-              unlockVoiceOutputContext();
+              unlockVoiceContexts();
               setVoiceOpen(true);
             }}
             onQuickImagePrompt={() => {
@@ -2004,23 +2011,38 @@ export default function App() {
         bgConn.status === 'offline' ||
         bgConn.status === 'error' ||
         (bgConn.status === 'reconnecting' && bgConn.attempt >= 3)) && (
-        <div className="fixed top-[max(36px,calc(env(safe-area-inset-top)+26px))] lg:top-3.5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full nova-panel text-xs font-medium inline-flex items-center gap-2.5 shadow-lg">
+        <div
+          role="status"
+          className={`nova-error-enter fixed top-[max(36px,calc(env(safe-area-inset-top)+26px))] lg:top-3.5 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-full backdrop-blur-2xl text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap ${
+            isLight
+              ? 'bg-white/90 border border-slate-900/[0.08] text-slate-900 shadow-[0_8px_24px_-6px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.92)]'
+              : 'bg-[#1B1D26]/88 border border-white/[0.12] text-white shadow-[0_12px_30px_-8px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.08)]'
+          }`}
+        >
           {!isOnline || bgConn.status === 'offline' ? (
-            <span className="text-amber-300">Offline — viewing cached history</span>
+            <>
+              <WifiOff
+                className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-[#C97300]' : 'text-[#FFB340]'}`}
+                strokeWidth={2}
+              />
+              <span>Offline · Viewing saved chats</span>
+            </>
           ) : bgConn.status === 'reconnecting' ? (
             <>
-              <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
-              <span className={isLight ? 'text-slate-800' : 'text-blue-100'}>
-                Reconnecting{bgConn.attempt > 1 ? ` (${bgConn.attempt})` : '…'}
-              </span>
+              <Loader2 className="w-3.5 h-3.5 text-[#007AFF] animate-spin shrink-0" />
+              <span>Reconnecting{bgConn.attempt > 1 ? ` (${bgConn.attempt})` : '…'}</span>
             </>
           ) : (
             <>
-              <span className="text-[#EF4444]">Connection interrupted</span>
+              <AlertCircle
+                className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-[#D70015]' : 'text-[#FF453A]'}`}
+                strokeWidth={2}
+              />
+              <span>Connection interrupted</span>
               <button
                 type="button"
                 onClick={() => bgReconnRef.current?.retryNow()}
-                className="px-2.5 py-0.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium cursor-pointer"
+                className="ml-0.5 min-h-[28px] px-3 rounded-full bg-[#007AFF] hover:bg-[#0071E3] active:bg-[#0062CC] text-white text-[11px] font-medium cursor-pointer transition-colors"
               >
                 Retry
               </button>

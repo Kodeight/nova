@@ -797,6 +797,24 @@ function sanitizeTextForSpeech(input: string): string {
     .slice(0, 2500);
 }
 
+const ALLOWED_TTS_VOICES = new Set(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede', 'Leda', 'Orus']);
+
+function sanitizeTtsVoiceName(raw: unknown, fallback = 'Zephyr'): string {
+  if (typeof raw === 'string' && ALLOWED_TTS_VOICES.has(raw)) return raw;
+  return ALLOWED_TTS_VOICES.has(fallback) ? fallback : 'Zephyr';
+}
+
+function isGeminiConfigAuthError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('api_key_invalid') ||
+    msg.includes('api key not valid') ||
+    msg.includes('permission_denied') ||
+    msg.includes('403') ||
+    msg.includes('401')
+  );
+}
+
 // Audio Transcription & TTS endpoints
 app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (req, res) => {
   const file = req.file;
@@ -811,23 +829,40 @@ app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (re
       return;
     }
     const audioBuf = fs.readFileSync(file.path);
+    if (!audioBuf || audioBuf.length < 100) {
+      res.json({ text: '' });
+      return;
+    }
     const cleanMime = (file.mimetype || 'audio/wav').split(';')[0].trim() || 'audio/wav';
-    const result = await ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: cleanMime,
-              data: audioBuf.toString('base64'),
-            },
-          },
-          {
-            text: 'Transcribe the spoken speech accurately in its original language. Return only the spoken words with natural punctuation. If there is only silence or background noise with no clear speech, return an empty string.',
-          },
-        ],
+    const parts = [
+      {
+        inlineData: {
+          mimeType: cleanMime,
+          data: audioBuf.toString('base64'),
+        },
       },
-    });
+      {
+        text: 'Transcribe the spoken speech accurately in its original language. Return only the spoken words with natural punctuation. If there is only silence or background noise with no clear speech, return an empty string.',
+      },
+    ];
+
+    let result;
+    try {
+      result = await ai.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: { parts },
+      });
+    } catch (primaryErr) {
+      if (isGeminiConfigAuthError(primaryErr)) {
+        res.status(503).json({ error: 'Voice transcription is temporarily unavailable.' });
+        return;
+      }
+      result = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: { parts },
+      });
+    }
+
     const raw = (result.text ?? '').trim();
     const cleaned = /^(?:\[(?:silence|noise|inaudible|no speech|music|blank_audio)\]|\((?:silence|noise|inaudible|no speech)\))$/i.test(
       raw
@@ -835,7 +870,11 @@ app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (re
       ? ''
       : raw;
     res.json({ text: cleaned });
-  } catch {
+  } catch (err) {
+    if (isGeminiConfigAuthError(err)) {
+      res.status(503).json({ error: 'Voice transcription is temporarily unavailable.' });
+      return;
+    }
     res.status(502).json({ error: 'Audio transcription is temporarily unavailable. Please try again shortly.' });
   } finally {
     if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
@@ -859,7 +898,7 @@ app.post('/api/audio/tts', requireAuth, async (req: AuthenticatedRequest, res) =
       res.status(400).json({ error: 'No speakable text provided.' });
       return;
     }
-    const resolvedVoice = voiceName || getSettings(req.user!.id).voiceName || 'Zephyr';
+    const resolvedVoice = sanitizeTtsVoiceName(voiceName, getSettings(req.user!.id).voiceName);
     const response = await ttsAi.models.generateContent({
       model: 'gemini-3.8-flash-lite-tts',
       contents: [
@@ -892,7 +931,11 @@ app.post('/api/audio/tts', requireAuth, async (req: AuthenticatedRequest, res) =
       return;
     }
     res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
-  } catch {
+  } catch (err) {
+    if (isGeminiConfigAuthError(err)) {
+      res.status(503).json({ error: 'Voice playback is temporarily unavailable.' });
+      return;
+    }
     res.status(502).json({ error: 'Voice playback is temporarily unavailable. Please try again shortly.' });
   }
 });
@@ -935,7 +978,7 @@ app.post('/api/audio/tts/stream', requireAuth, async (req: AuthenticatedRequest,
   };
 
   try {
-    const resolvedVoice = voiceName || getSettings(req.user!.id).voiceName || 'Zephyr';
+    const resolvedVoice = sanitizeTtsVoiceName(voiceName, getSettings(req.user!.id).voiceName);
     const responseStream = await ttsAi.models.generateContentStream({
       model: 'gemini-3.8-flash-lite-tts',
       contents: [

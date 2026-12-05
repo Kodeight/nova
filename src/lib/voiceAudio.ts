@@ -1,4 +1,5 @@
 let sharedOutputCtx: AudioContext | null = null;
+let sharedInputCtx: AudioContext | null = null;
 let speechSynthesisPrimed = false;
 
 function getAudioContextCtor(): typeof AudioContext | null {
@@ -46,9 +47,24 @@ export function primeBrowserSpeechSynthesis(): void {
   }
 }
 
+function nudgeAudioContextUnlock(ctx: AudioContext): void {
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+    const silent = ctx.createBuffer(1, 1, ctx.sampleRate || 24000);
+    const src = ctx.createBufferSource();
+    src.buffer = silent;
+    src.connect(ctx.destination);
+    src.start(0);
+  } catch {
+    // Ignore unlock failures on restricted contexts
+  }
+}
+
 /**
  * Must be invoked synchronously inside a user tap/click handler on iOS Safari / PWA
- * so Web Audio playback and SpeechSynthesis stay unlocked after async requests.
+ * so Web Audio playback, mic capture AudioContext, and SpeechSynthesis stay unlocked after async requests.
  */
 export function unlockVoiceOutputContext(): AudioContext | null {
   primeBrowserSpeechSynthesis();
@@ -59,20 +75,28 @@ export function unlockVoiceOutputContext(): AudioContext | null {
   const ctx = sharedOutputCtx;
   if (!ctx) return null;
 
-  try {
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => undefined);
-    }
-    const silent = ctx.createBuffer(1, 1, 24000);
-    const src = ctx.createBufferSource();
-    src.buffer = silent;
-    src.connect(ctx.destination);
-    src.start(0);
-  } catch {
-    // Ignore unlock failures on restricted contexts
-  }
-
+  nudgeAudioContextUnlock(ctx);
   return ctx;
+}
+
+export function unlockVoiceInputContext(): AudioContext | null {
+  if (!sharedInputCtx || sharedInputCtx.state === 'closed') {
+    sharedInputCtx = createSafeAudioContext(16000);
+  }
+  const ctx = sharedInputCtx;
+  if (!ctx) return null;
+
+  nudgeAudioContextUnlock(ctx);
+  return ctx;
+}
+
+export function unlockVoiceContexts(): {
+  inputCtx: AudioContext | null;
+  outputCtx: AudioContext | null;
+} {
+  const outputCtx = unlockVoiceOutputContext();
+  const inputCtx = unlockVoiceInputContext();
+  return { inputCtx, outputCtx };
 }
 
 export function getVoiceOutputContext(): AudioContext | null {
@@ -82,9 +106,22 @@ export function getVoiceOutputContext(): AudioContext | null {
   return sharedOutputCtx;
 }
 
+export function getVoiceInputContext(): AudioContext | null {
+  if (!sharedInputCtx || sharedInputCtx.state === 'closed') {
+    sharedInputCtx = createSafeAudioContext(16000);
+  }
+  return sharedInputCtx;
+}
+
 export async function suspendVoiceOutputContext(): Promise<void> {
   if (sharedOutputCtx && sharedOutputCtx.state === 'running') {
     await sharedOutputCtx.suspend().catch(() => undefined);
+  }
+}
+
+export async function suspendVoiceInputContext(): Promise<void> {
+  if (sharedInputCtx && sharedInputCtx.state === 'running') {
+    await sharedInputCtx.suspend().catch(() => undefined);
   }
 }
 

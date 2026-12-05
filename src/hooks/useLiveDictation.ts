@@ -51,7 +51,7 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
-function joinSpoken(...parts: string[]): string {
+export function joinSpoken(...parts: string[]): string {
   let out = '';
   for (const raw of parts) {
     const t = raw.trim();
@@ -67,7 +67,7 @@ function joinSpoken(...parts: string[]): string {
   return out;
 }
 
-function mergeBaseAndTranscript(base: string, spokenRaw: string): string {
+export function mergeBaseAndTranscript(base: string, spokenRaw: string): string {
   const spoken = spokenRaw.trim();
   if (!spoken) return base;
   if (!base) return spoken;
@@ -156,10 +156,12 @@ export function useLiveDictation({
 
   const emitTranscript = useCallback((nextText: string) => {
     lastEmittedTextRef.current = nextText;
+    currentTextRef.current = nextText;
     onTranscriptChangeRef.current(nextText);
   }, []);
 
   const syncManualEdit = useCallback((nextText: string) => {
+    currentTextRef.current = nextText;
     if (!activeRef.current) return;
     if (nextText !== lastEmittedTextRef.current) {
       // User edited text manually while dictating: preserve their edit as the new base
@@ -327,8 +329,14 @@ export function useLiveDictation({
   );
 
   const transcribeBlobAndAppend = useCallback(
-    async (blob: Blob, ext: string, targetSessionId: number): Promise<void> => {
-      if (blob.size < 400 || sessionIdRef.current !== targetSessionId) return;
+    async (
+      blob: Blob,
+      ext: string,
+      targetSessionId: number,
+      allowWhileStopping = false
+    ): Promise<void> => {
+      if (blob.size < 400) return;
+      if (!allowWhileStopping && sessionIdRef.current !== targetSessionId) return;
       const cleanMime = (blob.type || 'audio/webm').split(';')[0].trim();
       const file = new File([blob], `dictation.${ext}`, { type: cleanMime });
       const formData = new FormData();
@@ -340,7 +348,7 @@ export function useLiveDictation({
         body: formData,
       });
 
-      if (sessionIdRef.current !== targetSessionId) return;
+      if (!allowWhileStopping && sessionIdRef.current !== targetSessionId) return;
 
       if (!res.ok) {
         const payload = (await res.json().catch(() => ({}))) as { error?: string };
@@ -349,11 +357,7 @@ export function useLiveDictation({
 
       const data = (await res.json()) as { text?: string };
       const piece = (data.text ?? '').trim();
-      if (piece && sessionIdRef.current === targetSessionId) {
-        if (currentTextRef.current !== lastEmittedTextRef.current) {
-          baseTextRef.current = currentTextRef.current;
-          committedFinalRef.current = '';
-        }
+      if (piece && (allowWhileStopping || sessionIdRef.current === targetSessionId)) {
         committedFinalRef.current = joinSpoken(committedFinalRef.current, piece);
         emitTranscript(mergeBaseAndTranscript(baseTextRef.current, committedFinalRef.current));
       }
@@ -414,10 +418,11 @@ export function useLiveDictation({
           rec.onstop = async () => {
             const cleanMime = (rec.mimeType || choice.recorderMime || 'audio/webm').split(';')[0].trim();
             const blob = new Blob(segmentChunks, { type: cleanMime });
-            if (blob.size >= 400 && !fallbackBusyRef.current && sessionIdRef.current === targetSessionId) {
+            const isStopping = !activeRef.current;
+            if (blob.size >= 400 && (!fallbackBusyRef.current || isStopping)) {
               fallbackBusyRef.current = true;
               try {
-                await transcribeBlobAndAppend(blob, choice.extension, targetSessionId);
+                await transcribeBlobAndAppend(blob, choice.extension, targetSessionId, isStopping);
               } catch (err) {
                 if (activeRef.current && sessionIdRef.current === targetSessionId) {
                   setError(
@@ -543,12 +548,6 @@ export function useLiveDictation({
         recStartedRef.current = true;
         setStatusSync('listening');
         speechPulseAtRef.current = Date.now();
-
-        // Preserve any manual edits made by the user while dictating
-        if (currentTextRef.current !== lastEmittedTextRef.current) {
-          baseTextRef.current = currentTextRef.current;
-          committedFinalRef.current = '';
-        }
 
         let finalInSession = '';
         let interimInSession = '';
@@ -712,8 +711,8 @@ export function useLiveDictation({
   ]);
 
   // Stop recording and KEEP all typed & transcribed text inside the input box, then focus input
-  const stopDictation = useCallback(async () => {
-    if (statusRef.current === 'idle') return;
+  const stopDictation = useCallback(async (): Promise<string> => {
+    if (statusRef.current === 'idle') return currentTextRef.current;
     activeRef.current = false;
 
     const mr = mediaRecorderRef.current;
@@ -728,7 +727,7 @@ export function useLiveDictation({
           done = true;
           resolve();
         };
-        const guardTimer = window.setTimeout(finish, 2600);
+        const guardTimer = window.setTimeout(finish, 2400);
         const origOnStop = mr.onstop;
         mr.onstop = async (ev) => {
           try {
@@ -751,11 +750,17 @@ export function useLiveDictation({
         sessionIdRef.current += 1;
       }
       mediaRecorderRef.current = null;
+      fallbackBusyRef.current = false;
       stopMediaTracks();
+      const preserved = currentTextRef.current;
+      committedFinalRef.current = '';
+      sessionFinalRef.current = '';
+      sessionInterimRef.current = '';
+      baseTextRef.current = preserved;
       setDurationSec(0);
       setStatusSync('idle');
       onStoppedRef.current?.();
-      return;
+      return preserved;
     }
 
     sessionIdRef.current += 1;
@@ -766,15 +771,23 @@ export function useLiveDictation({
       sessionFinalRef.current,
       sessionInterimRef.current
     );
-    if (finalMerged && currentTextRef.current === lastEmittedTextRef.current) {
-      emitTranscript(mergeBaseAndTranscript(baseTextRef.current, finalMerged));
+    let finalText = currentTextRef.current;
+    if (finalMerged) {
+      finalText = mergeBaseAndTranscript(baseTextRef.current, finalMerged);
+      emitTranscript(finalText);
     }
 
-    // Abort releases the browser SpeechRecognition audio slot immediately so retries work cleanly
-    teardownAll(true);
+    committedFinalRef.current = '';
+    sessionFinalRef.current = '';
+    sessionInterimRef.current = '';
+    baseTextRef.current = finalText;
+
+    // Gracefully stop SpeechRecognition while keeping text intact and releasing mic cleanly for next recording
+    teardownAll(false);
     setDurationSec(0);
     setStatusSync('idle');
     onStoppedRef.current?.();
+    return finalText;
   }, [emitTranscript, setStatusSync, stopMediaTracks, stopMeterAndTimer, teardownAll]);
 
   // Cancel dictation and discard newly transcribed text (restoring pre-dictation text)

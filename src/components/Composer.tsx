@@ -24,6 +24,7 @@ import {
   getAttachmentExtensionLabel,
 } from '../lib/attachmentUtils';
 import type { ComposerAttachmentItem } from '../types';
+import { ErrorNotice } from './ErrorNotice';
 import { NovaGlassBar, useElasticInteractive } from './LiquidSurface';
 
 interface ComposerProps {
@@ -34,7 +35,7 @@ interface ComposerProps {
   onRemoveAttachment: (localId: string) => void;
   onRetryAttachment: (localId: string) => void;
   isStreaming: boolean;
-  onSend: () => void;
+  onSend: (overrideText?: string) => void;
   onStop: () => void;
   onOpenVoice: () => void;
   onQuickImagePrompt: () => void;
@@ -69,8 +70,8 @@ const AttachmentPreviewCard: React.FC<AttachmentThumbnailCardProps> = ({
         className={`group relative w-[60px] h-[60px] sm:w-16 sm:h-16 rounded-[12px] shrink-0 overflow-hidden select-none ${
           att.status === 'error'
             ? isLight
-              ? 'bg-red-50 border border-red-300'
-              : 'bg-red-950/40 border border-red-400/50'
+              ? 'bg-white/90 border border-[#FF3B30]/45'
+              : 'bg-[#1B1D26]/90 border border-[#FF453A]/45'
             : isLight
               ? 'bg-slate-100 border border-slate-200/90'
               : 'bg-[#13161F] border border-white/10'
@@ -147,7 +148,11 @@ const AttachmentPreviewCard: React.FC<AttachmentThumbnailCardProps> = ({
       return <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />;
     }
     if (att.status === 'error') {
-      return <AlertCircle className="w-4 h-4 text-red-400" />;
+      return (
+        <AlertCircle
+          className={`w-4 h-4 ${isLight ? 'text-[#D70015]' : 'text-[#FF453A]'}`}
+        />
+      );
     }
     if (att.category === 'video') return <Film className="w-4 h-4 text-sky-400" />;
     if (att.category === 'audio') return <Music className="w-4 h-4 text-violet-400" />;
@@ -159,8 +164,8 @@ const AttachmentPreviewCard: React.FC<AttachmentThumbnailCardProps> = ({
   const iconContainerClass =
     att.status === 'error'
       ? isLight
-        ? 'bg-red-100'
-        : 'bg-red-500/15'
+        ? 'bg-[#FF3B30]/12'
+        : 'bg-[#FF453A]/16'
       : att.category === 'video'
         ? isLight
           ? 'bg-sky-100'
@@ -186,8 +191,8 @@ const AttachmentPreviewCard: React.FC<AttachmentThumbnailCardProps> = ({
       className={`group relative h-[60px] sm:h-16 min-w-[168px] max-w-[228px] shrink-0 rounded-[12px] flex items-center gap-2.5 pl-2.5 pr-7 py-2 select-none ${
         att.status === 'error'
           ? isLight
-            ? 'bg-red-50/95 border border-red-300 text-slate-900'
-            : 'bg-red-950/35 border border-red-400/45 text-slate-100'
+            ? 'bg-white/95 border border-[#FF3B30]/40 text-slate-900 shadow-xs'
+            : 'bg-[#1B1D26]/92 border border-[#FF453A]/40 text-slate-100'
           : isLight
             ? 'bg-white/95 border border-slate-200/90 text-slate-800'
             : 'bg-[#13161F]/95 border border-white/[0.08] text-slate-100'
@@ -216,8 +221,8 @@ const AttachmentPreviewCard: React.FC<AttachmentThumbnailCardProps> = ({
             onClick={() => onRetry(att.localId)}
             className={`mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium cursor-pointer ${
               isLight
-                ? 'text-red-600 hover:text-red-700'
-                : 'text-red-300 hover:text-red-200'
+                ? 'text-[#007AFF] hover:text-[#005BBF]'
+                : 'text-[#60A5FA] hover:text-[#93C5FD]'
             }`}
           >
             <RotateCcw className="w-2.5 h-2.5" />
@@ -306,7 +311,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const sendBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const stopBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const stopDictationBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
-  const cancelDictationBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
 
   // Auto-resize textarea naturally as user types or live dictation streams in
   useEffect(() => {
@@ -341,7 +345,7 @@ export const Composer: React.FC<ComposerProps> = ({
         e.preventDefault();
         if (canSend && !isStreaming) {
           if (isDictating) {
-            void dictation.stopDictation().then(() => onSend());
+            void dictation.stopDictation().then((finalText) => onSend(finalText));
           } else {
             onSend();
           }
@@ -364,10 +368,17 @@ export const Composer: React.FC<ComposerProps> = ({
     void dictation.startDictation();
   };
 
+  const handleStopDictationClick = () => {
+    focusInputAtEnd();
+    void dictation.stopDictation();
+  };
+
   const handleSendFromComposer = async () => {
     if (!canSend) return;
     if (isDictating) {
-      await dictation.stopDictation();
+      const finalText = await dictation.stopDictation();
+      onSend(finalText);
+      return;
     }
     onSend();
   };
@@ -376,20 +387,16 @@ export const Composer: React.FC<ComposerProps> = ({
     <div className="w-full max-w-3xl mx-auto pl-[max(14px,env(safe-area-inset-left))] pr-[max(14px,env(safe-area-inset-right))] sm:px-6 nova-composer-shell pt-2 relative z-20 shrink-0">
       {/* Inline Speech-to-Text Permission / Support Alert */}
       {dictation.error && (
-        <div
-          role="alert"
-          className="mb-2.5 flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl nova-error-box text-xs"
-        >
-          <span>{dictation.error}</span>
-          <button
-            type="button"
-            onClick={dictation.clearError}
-            className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-full hover:bg-white/10 shrink-0 cursor-pointer"
-            aria-label="Dismiss speech recognition error"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <ErrorNotice
+          variant="compact"
+          icon="mic"
+          title="Voice input unavailable"
+          message={dictation.error}
+          onDismiss={dictation.clearError}
+          dismissLabel="Dismiss speech recognition error"
+          isLight={isLight}
+          className="mb-2.5"
+        />
       )}
 
       {/* Hidden File Inputs */}
@@ -546,44 +553,27 @@ export const Composer: React.FC<ComposerProps> = ({
 
           {/* Main Input Row (Text streams live into this textarea during dictation) */}
           <div className="flex items-end gap-1.5 pl-2.5 pr-2.5 py-1.5">
-            {/* Left Slot: Stop Dictation button while recording, otherwise (+) Attach button */}
-            {isDictating ? (
-              <button
-                ref={stopDictationBtnRef}
-                type="button"
-                onClick={() => void dictation.stopDictation()}
-                disabled={dictation.status === 'finalizing'}
-                className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
-                  isLight
-                    ? 'bg-blue-600 text-white hover:bg-blue-500 shadow-sm'
-                    : 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/45 hover:bg-sky-500/30'
-                }`}
-                aria-label="Stop dictation and continue typing"
-                title="Stop dictation & keep editing"
-              >
-                <Square className="w-4 h-4 fill-current" />
-              </button>
-            ) : (
-              <button
-                ref={plusBtnRef}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenuOpen((prev) => !prev);
-                }}
-                className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer ${
-                  isLight
-                    ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/5'
-                    : 'text-slate-300 hover:text-white hover:bg-white/10'
-                }`}
-                aria-label="Attach files or media"
-                title="Attach files, photos, or generate image"
-              >
-                <Plus
-                  className={`w-5 h-5 transition-transform duration-150 ${menuOpen ? 'rotate-45' : ''}`}
-                />
-              </button>
-            )}
+            {/* Left Slot: Always keep (+) Attach button on the left */}
+            <button
+              ref={plusBtnRef}
+              type="button"
+              disabled={disabled || isDictating}
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((prev) => !prev);
+              }}
+              className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-45 ${
+                isLight
+                  ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/5'
+                  : 'text-slate-300 hover:text-white hover:bg-white/10'
+              }`}
+              aria-label="Attach files or media"
+              title="Attach files, photos, or generate image"
+            >
+              <Plus
+                className={`w-5 h-5 transition-transform duration-150 ${menuOpen ? 'rotate-45' : ''}`}
+              />
+            </button>
 
             {/* Center: Live Auto-expanding Multiline Input */}
             <textarea
@@ -606,23 +596,24 @@ export const Composer: React.FC<ComposerProps> = ({
               }`}
             />
 
-            {/* Right Slot: Cancel/Send during dictation, or Mic/Voice/Send in idle */}
+            {/* Right Slot: Stop Recording + Send during dictation, or Mic/Voice/Send in idle */}
             <div className="flex items-center gap-1.5 shrink-0 pb-[1px] min-h-[42px]">
               {isDictating ? (
                 <>
                   <button
-                    ref={cancelDictationBtnRef}
+                    ref={stopDictationBtnRef}
                     type="button"
-                    onClick={dictation.cancelDictation}
-                    className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                    onClick={handleStopDictationClick}
+                    disabled={dictation.status === 'finalizing'}
+                    className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
                       isLight
-                        ? 'text-slate-600 hover:text-[#DC2626] hover:bg-slate-900/6'
-                        : 'text-slate-300 hover:text-[#EF4444] hover:bg-white/10'
+                        ? 'bg-slate-900/6 text-slate-800 hover:text-slate-950 hover:bg-slate-900/12'
+                        : 'bg-white/10 text-white hover:bg-white/18'
                     }`}
-                    aria-label="Cancel and discard dictation"
-                    title="Discard dictation"
+                    aria-label="Stop recording and keep typing"
+                    title="Stop recording & keep editing"
                   >
-                    <X className="w-[18px] h-[18px]" />
+                    <Square className="w-4 h-4 fill-current" />
                   </button>
                   <button
                     ref={sendBtnRef}

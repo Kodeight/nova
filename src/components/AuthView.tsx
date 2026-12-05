@@ -3,6 +3,7 @@ import { ArrowRight, Check, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { getNovaRequestHeaders, getRememberedLogin, saveRememberedLogin } from '../lib/authClient';
 import type { AuthUser } from '../types';
 import { AmbientBackdrop } from './AmbientBackdrop';
+import { ErrorNotice } from './ErrorNotice';
 
 interface AuthViewProps {
   onAuthenticated: (payload: { user: AuthUser; token: string; expiresAt: number }) => void;
@@ -242,9 +243,13 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
             </label>
 
             {error && (
-              <div className="rounded-xl nova-error-box px-4 py-2.5 text-xs text-center">
-                {error}
-              </div>
+              <ErrorNotice
+                variant="compact"
+                title={mode === 'signin' ? 'Couldn’t sign in' : 'Couldn’t create account'}
+                message={error}
+                onDismiss={() => setError(null)}
+                isLight={false}
+              />
             )}
 
             <button

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { MarkdownMessage } from './MarkdownMessage';
+import { ErrorNotice } from './ErrorNotice';
 import { formatAttachmentBytes, getAttachmentExtensionLabel } from '../lib/attachmentUtils';
 import { apiFetch } from '../lib/authClient';
 import { speakTextWithBrowserTts, unlockVoiceOutputContext } from '../lib/voiceAudio';
@@ -581,16 +582,14 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
       {/* Error State Banner */}
       {errorBanner && !isStreaming && (
-        <div className="rounded-2xl nova-error-box px-4 py-3 text-sm flex items-center justify-between gap-3">
-          <p className="leading-relaxed">{errorBanner}</p>
-          <button
-            type="button"
-            onClick={onRetryLast}
-            className="shrink-0 px-3.5 py-1.5 rounded-xl nova-btn-destructive text-xs font-medium cursor-pointer whitespace-nowrap"
-          >
-            Retry
-          </button>
-        </div>
+        <ErrorNotice
+          variant="banner"
+          title="Couldn’t finish response"
+          message={errorBanner}
+          actionLabel="Retry"
+          onAction={onRetryLast}
+          isLight={isLight}
+        />
       )}
 
       {/* Image Lightbox */}

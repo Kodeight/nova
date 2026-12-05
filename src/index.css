@@ -44,52 +44,7 @@
   }
 }
 
-/* Top-Anchored Gemini-Inspired Multi-Layered Ambient Atmosphere (GPU-composited only) */
-@keyframes nova-glow-drift-primary {
-  0% {
-    transform: translate3d(-50%, -6%, 0) scale(1);
-    opacity: 0.86;
-  }
-  50% {
-    transform: translate3d(-47%, 2%, 0) scale(1.07);
-    opacity: 1;
-  }
-  100% {
-    transform: translate3d(-53%, -2%, 0) scale(0.98);
-    opacity: 0.9;
-  }
-}
-
-@keyframes nova-glow-drift-ice {
-  0% {
-    transform: translate3d(-6%, -4%, 0) scale(0.98) rotate(0deg);
-    opacity: 0.78;
-  }
-  50% {
-    transform: translate3d(6%, 5%, 0) scale(1.08) rotate(4deg);
-    opacity: 0.96;
-  }
-  100% {
-    transform: translate3d(-2%, 1%, 0) scale(1.01) rotate(-2deg);
-    opacity: 0.84;
-  }
-}
-
-@keyframes nova-glow-drift-indigo {
-  0% {
-    transform: translate3d(5%, -5%, 0) scale(1.02) rotate(0deg);
-    opacity: 0.76;
-  }
-  50% {
-    transform: translate3d(-5%, 4%, 0) scale(0.96) rotate(-4deg);
-    opacity: 0.94;
-  }
-  100% {
-    transform: translate3d(2%, -1%, 0) scale(1.05) rotate(2deg);
-    opacity: 0.82;
-  }
-}
-
+/* Top-Anchored Gemini-Inspired Multi-Layered Ambient Atmosphere (static, soft-feathered) */
 .nova-atmosphere-dark {
   --nova-bg: #0b0d12;
   background-color: var(--nova-bg);
@@ -116,49 +71,39 @@
   position: absolute;
   border-radius: 9999px;
   pointer-events: none;
-  will-change: transform, opacity;
-  filter: blur(56px);
-  -webkit-filter: blur(56px);
+  filter: blur(64px);
+  -webkit-filter: blur(64px);
 }
 
 @media (min-width: 768px) {
   .nova-glow-primary,
   .nova-glow-ice,
   .nova-glow-indigo {
-    filter: blur(84px);
-    -webkit-filter: blur(84px);
+    filter: blur(92px);
+    -webkit-filter: blur(92px);
   }
 }
 
 .nova-glow-primary {
-  top: -24%;
+  top: -26%;
   left: 50%;
   width: min(140vw, 1260px);
-  height: min(45vh, 420px);
+  height: min(46vh, 420px);
   transform: translate3d(-50%, 0, 0);
-  border-radius: 0 0 60% 60% / 0 0 100% 100%;
-  clip-path: ellipse(85% 100% at 50% 0%);
-  animation: nova-glow-drift-primary 20s ease-in-out infinite alternate;
 }
 
 .nova-glow-ice {
-  top: -18%;
-  left: -8%;
+  top: -22%;
+  left: -10%;
   width: min(85vw, 720px);
-  height: min(45vh, 400px);
-  border-radius: 0 0 70% 50% / 0 0 100% 100%;
-  clip-path: ellipse(90% 100% at 20% 0%);
-  animation: nova-glow-drift-ice 24s ease-in-out infinite alternate;
+  height: min(44vh, 390px);
 }
 
 .nova-glow-indigo {
-  top: -18%;
-  right: -8%;
+  top: -22%;
+  right: -10%;
   width: min(85vw, 720px);
-  height: min(45vh, 400px);
-  border-radius: 0 0 50% 70% / 0 0 100% 100%;
-  clip-path: ellipse(90% 100% at 80% 0%);
-  animation: nova-glow-drift-indigo 26s ease-in-out infinite alternate;
+  height: min(44vh, 390px);
 }
 
 .nova-glow-primary-dark {
@@ -692,22 +637,48 @@
   color: #dc2626;
 }
 
+@keyframes nova-error-slide-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.nova-error-enter {
+  animation: nova-error-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nova-error-enter {
+    animation: none;
+  }
+}
+
 .nova-error-box {
-  background: rgba(255, 59, 48, 0.08);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 0.5px solid rgba(255, 59, 48, 0.32);
-  color: #d70015;
-  box-shadow: 0 4px 16px rgba(255, 59, 48, 0.08);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+  box-shadow:
+    0 8px 24px -6px rgba(15, 23, 42, 0.10),
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
 }
 
 .dark .nova-error-box {
-  background: rgba(255, 69, 58, 0.14);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 0.5px solid rgba(255, 69, 58, 0.28);
-  color: #ffb3b0;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3), inset 0 0 0 0.5px rgba(255, 69, 58, 0.2);
+  background: rgba(27, 29, 38, 0.84);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #f8fafc;
+  box-shadow:
+    0 14px 34px -10px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .nova-focus-ring:focus-visible {

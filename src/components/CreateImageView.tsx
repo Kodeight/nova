@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, ImagePlus, Loader2, Trash2 } from 'lucide-react';
 import { apiFetch } from '../lib/authClient';
+import { ErrorNotice } from './ErrorNotice';
 
 interface GeneratedGalleryItem {
   id: string;
@@ -122,9 +123,14 @@ export const CreateImageView: React.FC<CreateImageViewProps> = ({
           </button>
         </div>
         {error && (
-          <p className="text-xs nova-error-box rounded-xl px-4 py-2.5">
-            {error}
-          </p>
+          <ErrorNotice
+            variant="compact"
+            icon="image"
+            title="Couldn’t generate image"
+            message={error}
+            onDismiss={() => setError(null)}
+            isLight={isLight}
+          />
         )}
       </form>
 
