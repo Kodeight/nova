@@ -51,16 +51,16 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
 
   const containerPosition =
     variant === 'sidebar-popover'
-      ? 'absolute bottom-full left-2 w-[256px] mb-2 z-50 shadow-2xl'
-      : 'fixed top-[max(82px,calc(env(safe-area-inset-top)+72px))] right-3 w-[min(280px,calc(100vw-24px))] z-50 shadow-2xl';
+      ? 'absolute bottom-full left-3 right-3 lg:right-auto lg:left-2 lg:w-[256px] max-w-[calc(100vw-24px)] mb-2 z-50'
+      : 'fixed top-[max(90px,calc(env(safe-area-inset-top)+78px))] right-[max(12px,env(safe-area-inset-right))] w-[min(280px,calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right)))] max-h-[calc(100dvh-116px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] overflow-y-auto z-50';
 
   const surfaceClass = isLight
-    ? 'bg-white/95 backdrop-blur-2xl border border-slate-200/90 shadow-2xl text-slate-900'
-    : 'bg-[#13161F]/95 backdrop-blur-2xl border border-white/15 shadow-[0_20px_45px_-10px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.2)] text-white';
-  const rowHover = isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/[0.08]';
-  const dividerClass = isLight ? 'border-slate-200' : 'border-white/[0.10]';
+    ? 'bg-[rgba(255,255,255,0.62)] backdrop-blur-[28px] backdrop-saturate-150 [-webkit-backdrop-filter:blur(28px)_saturate(1.5)] border border-white/80 shadow-[0_22px_48px_-12px_rgba(15,23,42,0.18),inset_0_1px_0_rgba(255,255,255,0.92),inset_0_-1px_0_rgba(15,23,42,0.05)] text-slate-900'
+    : 'bg-[rgba(24,26,32,0.52)] backdrop-blur-[28px] backdrop-saturate-150 [-webkit-backdrop-filter:blur(28px)_saturate(1.5)] border border-white/[0.18] shadow-[0_24px_56px_-12px_rgba(0,0,0,0.68),inset_0_1px_0_rgba(255,255,255,0.32),inset_0_-1px_0_rgba(255,255,255,0.06)] text-white';
+  const rowHover = isLight ? 'hover:bg-slate-900/[0.06]' : 'hover:bg-white/[0.10]';
+  const dividerClass = isLight ? 'border-slate-900/10' : 'border-white/[0.12]';
   const primaryText = isLight ? 'text-slate-900' : 'text-white';
-  const secondaryText = isLight ? 'text-slate-500' : 'text-slate-300';
+  const secondaryText = isLight ? 'text-slate-600' : 'text-white/70';
 
   return (
     <div
@@ -73,7 +73,7 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
       <div className={`px-4 py-3.5 border-b ${dividerClass} flex items-center gap-3 text-left`}>
         <div
           className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-            isLight ? 'bg-slate-100 text-slate-700' : 'bg-white/[0.07] text-slate-200'
+            isLight ? 'bg-slate-900/[0.06] text-slate-800' : 'bg-white/[0.11] text-white'
           }`}
         >
           <User className="w-[18px] h-[18px]" strokeWidth={1.75} />

@@ -118,14 +118,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const sidebarContent = (
     <div
-      className={`h-full flex flex-col w-[min(284px,84vw)] lg:w-[264px] border-r select-none pl-[env(safe-area-inset-left)] ${
+      className={`h-full flex flex-col w-full lg:w-[264px] lg:border-r select-none pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pr-0 ${
         isLight
-          ? 'bg-white/92 lg:bg-white/50 border-slate-200/85 text-slate-900 backdrop-blur-2xl'
-          : 'bg-[#13161F]/95 lg:bg-[#13161F]/55 border-white/[0.08] text-slate-100 backdrop-blur-2xl'
+          ? 'bg-[#f3f7fd] lg:bg-white/50 lg:border-slate-200/85 text-slate-900 lg:backdrop-blur-2xl'
+          : 'bg-[#0B0D12] lg:bg-[#13161F]/55 lg:border-white/[0.08] text-slate-100 lg:backdrop-blur-2xl'
       }`}
     >
       {/* Top Brand Row + Sidebar Toggle + New Chat Button */}
-      <div className="pt-[max(26px,calc(env(safe-area-inset-top)+20px))] lg:pt-4 pb-2.5 px-4 min-h-[60px] flex items-center justify-between gap-2 shrink-0">
+      <div className="pt-[max(34px,calc(env(safe-area-inset-top)+24px))] lg:pt-4 pb-3 px-4 min-h-[64px] flex items-center justify-between gap-2 shrink-0">
         <span
           className={`font-display text-[15px] font-bold tracking-widest px-1 ${
             isLight ? 'text-slate-900' : 'text-white'
@@ -134,14 +134,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           NOVA
         </span>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
               onNewConversation();
               onCloseMobile();
             }}
-            className={`min-h-[38px] min-w-[38px] w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+            className={`min-h-[42px] min-w-[42px] lg:min-h-[38px] lg:min-w-[38px] lg:w-9 lg:h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
               isLight
                 ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
                 : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
@@ -167,10 +167,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onCloseMobile}
-            className={`lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+            className={`lg:hidden min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
               isLight ? 'hover:bg-slate-200/70 text-slate-700' : 'hover:bg-white/[0.08] text-white'
             }`}
-            aria-label="Close sidebar"
+            aria-label="Close menu"
+            title="Close menu"
           >
             <X className="w-5 h-5" strokeWidth={1.75} />
           </button>
@@ -199,7 +200,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
               }`}
             >
-              <span className={active ? 'text-white' : 'text-white/80'}>{item.icon}</span>
+              <span
+                className={
+                  active
+                    ? isLight
+                      ? 'text-blue-700'
+                      : 'text-white'
+                    : isLight
+                      ? 'text-slate-600'
+                      : 'text-white/80'
+                }
+              >
+                {item.icon}
+              </span>
               <span>{item.label}</span>
             </button>
           );
@@ -237,7 +250,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
           groupedConversations.map((group) => (
             <div key={group.label} className="space-y-1">
-              <p className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-white/40">
+              <p
+                className={`px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider ${
+                  isLight ? 'text-slate-400' : 'text-white/40'
+                }`}
+              >
                 {group.label}
               </p>
               <div className="space-y-1">
@@ -345,7 +362,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Anchored Footer: Search History + Install PWA + My Account Row */}
-      <div className="relative px-3.5 pt-1.5 space-y-1.5 pb-[max(8px,env(safe-area-inset-bottom))] shrink-0">
+      <div className="relative px-3.5 pt-1.5 space-y-1.5 pb-[max(12px,env(safe-area-inset-bottom))] shrink-0">
         {/* Search History */}
         <div
           className={`flex items-center gap-2.5 px-3 h-10 rounded-xl border text-xs transition-colors ${
@@ -584,14 +601,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <aside className="hidden lg:block h-full shrink-0">{collapsedRail}</aside>
       )}
 
-      {/* Mobile Slide-Over Drawer */}
+      {/* Full-Screen Closable Menu on Mobile / PWA */}
       {openMobile && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div
-            onClick={onCloseMobile}
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
-          />
-          <aside className="relative z-10 h-full">{sidebarContent}</aside>
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+          className={`fixed inset-0 w-screen h-[100dvh] z-40 lg:hidden flex flex-col overflow-hidden ${
+            isLight ? 'bg-[#f3f7fd]' : 'bg-[#0B0D12]'
+          }`}
+        >
+          <aside className="w-full h-full flex flex-col">{sidebarContent}</aside>
         </div>
       )}
     </>

@@ -11,6 +11,7 @@ import {
   int16ToBase64,
   parseSampleRateFromMime,
   sanitizeSpokenText,
+  speakTextWithBrowserTts,
   suspendVoiceOutputContext,
   unlockVoiceOutputContext,
 } from '../lib/voiceAudio';
@@ -31,6 +32,7 @@ interface VoiceModeOverlayProps {
   conversationId: string | null;
   voiceName: string;
   voiceLiveWebSocket?: boolean;
+  voiceServerAvailable?: boolean;
   onClose: () => void;
   onTurnPersisted: (payload: {
     conversationId: string;
@@ -39,14 +41,41 @@ interface VoiceModeOverlayProps {
   }) => void;
 }
 
-const SPEECH_RMS_THRESHOLD = 0.02;
+const SPEECH_RMS_THRESHOLD = 0.014;
 const BARGE_IN_RMS_THRESHOLD = 0.048;
+
+function isLikelyIOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+interface VoiceSpeechRecInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onsoundstart: (() => void) | null;
+  onspeechstart: (() => void) | null;
+  onresult: ((ev: {
+    resultIndex: number;
+    results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+  }) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
 
 export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   open,
   conversationId,
   voiceName,
   voiceLiveWebSocket = true,
+  voiceServerAvailable = true,
   onClose,
   onTurnPersisted,
 }) => {
@@ -66,10 +95,20 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const nextPlayTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
-  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const recognitionRef = useRef<VoiceSpeechRecInstance | null>(null);
   const turnAbortRef = useRef<AbortController | null>(null);
   const turnModeRef = useRef(false);
+  const speechRecModeRef = useRef(false);
   const isTurnBusyRef = useRef(false);
+  const isAssistantSpeakingRef = useRef(false);
+  const serverTtsUnavailableRef = useRef(!voiceServerAvailable);
+  const browserTtsCancelRef = useRef<(() => void) | null>(null);
+  const pendingSpeechTextRef = useRef<string | null>(null);
+  const speechCommitTimerRef = useRef<number | null>(null);
+  const speechRestartTimerRef = useRef<number | null>(null);
+  const speechPulseTimerRef = useRef<number | null>(null);
+  const speechPulseAtRef = useRef<number>(0);
+  const interimBufferRef = useRef<string>('');
   const activeConvRef = useRef<string | null>(conversationId);
 
   const mutedRef = useRef(false);
@@ -86,12 +125,17 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   const wsHeartbeatTimerRef = useRef<number | null>(null);
   const wsPongTimeoutRef = useRef<number | null>(null);
   const manualRetryRef = useRef<(() => void) | null>(null);
+  const resumeSpeechRecRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!open || conversationId) {
       activeConvRef.current = conversationId;
     }
   }, [open, conversationId]);
+
+  useEffect(() => {
+    serverTtsUnavailableRef.current = !voiceServerAvailable;
+  }, [voiceServerAvailable]);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -125,6 +169,18 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
     if (interruptRecoverTimerRef.current !== null) {
       window.clearTimeout(interruptRecoverTimerRef.current);
       interruptRecoverTimerRef.current = null;
+    }
+    if (speechCommitTimerRef.current !== null) {
+      window.clearTimeout(speechCommitTimerRef.current);
+      speechCommitTimerRef.current = null;
+    }
+    if (speechRestartTimerRef.current !== null) {
+      window.clearTimeout(speechRestartTimerRef.current);
+      speechRestartTimerRef.current = null;
+    }
+    if (speechPulseTimerRef.current !== null) {
+      window.clearInterval(speechPulseTimerRef.current);
+      speechPulseTimerRef.current = null;
     }
   }, []);
 
@@ -161,6 +217,10 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
     if (outputCtxRef.current) {
       nextPlayTimeRef.current = outputCtxRef.current.currentTime;
     }
+    browserTtsCancelRef.current?.();
+    browserTtsCancelRef.current = null;
+    isAssistantSpeakingRef.current = false;
+    pendingSpeechTextRef.current = null;
     if ('speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -194,24 +254,60 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           .catch(() => undefined);
       }
     }
+
+    const pendingText = pendingSpeechTextRef.current;
+    if (pendingText && !isAssistantSpeakingRef.current) {
+      pendingSpeechTextRef.current = null;
+      setAudioNeedsUnlock(false);
+      isAssistantSpeakingRef.current = true;
+      setOrbStateSync('speaking');
+      const ctrl = speakTextWithBrowserTts(pendingText, {
+        onStart: () => {
+          outputEnergyRef.current = 0.45;
+          setOrbStateSync('speaking');
+        },
+      });
+      browserTtsCancelRef.current = ctrl.cancel;
+      void ctrl.promise.then(() => {
+        if (browserTtsCancelRef.current === ctrl.cancel) {
+          browserTtsCancelRef.current = null;
+        }
+        isAssistantSpeakingRef.current = false;
+        outputEnergyRef.current = 0;
+        resumeSpeechRecRef.current?.();
+      });
+    }
   }, [setOrbStateSync]);
 
   const cleanupSession = useCallback(() => {
     turnModeRef.current = false;
+    speechRecModeRef.current = false;
     isTurnBusyRef.current = false;
+    isAssistantSpeakingRef.current = false;
     ttsStreamInFlightRef.current = false;
     liveModelTurnDoneRef.current = true;
+    interimBufferRef.current = '';
+    resumeSpeechRecRef.current = null;
     clearSocketTimers();
     clearTurnTimers();
     turnAbortRef.current?.abort();
     turnAbortRef.current = null;
 
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // Ignore
-    }
+    const rec = recognitionRef.current;
     recognitionRef.current = null;
+    if (rec) {
+      rec.onstart = null;
+      rec.onsoundstart = null;
+      rec.onspeechstart = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.abort();
+      } catch {
+        // Ignore
+      }
+    }
     stopOutputPlayback();
 
     try {
@@ -413,43 +509,41 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       return true;
     };
 
-    const speakWithBrowserTts = (text: string): Promise<boolean> => {
-      return new Promise((resolve) => {
-        if (cancelled || !('speechSynthesis' in window)) {
-          resolve(false);
-          return;
-        }
-        const clean = sanitizeSpokenText(text);
-        if (!clean) {
-          resolve(false);
-          return;
-        }
-        let settled = false;
-        const finish = (ok: boolean) => {
-          if (settled) return;
-          settled = true;
-          outputEnergyRef.current = 0;
-          resolve(ok);
-        };
+    const speakWithBrowserTts = async (text: string): Promise<boolean> => {
+      if (cancelled) return false;
+      const clean = sanitizeSpokenText(text);
+      if (!clean) return false;
+
+      // Pause SpeechRecognition while Nova speaks to eliminate speaker-to-mic echo self-interruption
+      isAssistantSpeakingRef.current = true;
+      if (speechRecModeRef.current && recognitionRef.current) {
         try {
-          window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(clean);
-          utter.onstart = () => {
-            outputEnergyRef.current = 0.45;
-            if (!cancelled) setOrbStateSync('speaking');
-          };
-          utter.onend = () => finish(true);
-          utter.onerror = () => finish(false);
-          window.speechSynthesis.speak(utter);
-          window.setTimeout(() => {
-            if (!settled && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
-              finish(false);
-            }
-          }, 900);
+          recognitionRef.current.abort();
         } catch {
-          finish(false);
+          // Ignore
         }
+      }
+
+      const ctrl = speakTextWithBrowserTts(clean, {
+        onStart: () => {
+          outputEnergyRef.current = 0.48;
+          if (!cancelled) setOrbStateSync('speaking');
+        },
       });
+      browserTtsCancelRef.current = ctrl.cancel;
+      const ok = await ctrl.promise;
+      if (browserTtsCancelRef.current === ctrl.cancel) {
+        browserTtsCancelRef.current = null;
+      }
+      isAssistantSpeakingRef.current = false;
+      outputEnergyRef.current = 0;
+
+      if (!ok && !cancelled) {
+        pendingSpeechTextRef.current = clean;
+        setAudioNeedsUnlock(true);
+      }
+
+      return ok;
     };
 
     const streamTtsForSegment = async (
@@ -457,7 +551,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       signal: AbortSignal
     ): Promise<boolean> => {
       const clean = sanitizeSpokenText(segment);
-      if (!clean || cancelled || signal.aborted) return false;
+      if (!clean || cancelled || signal.aborted || serverTtsUnavailableRef.current) return false;
 
       try {
         const res = await apiFetch('/api/audio/tts/stream', {
@@ -466,6 +560,11 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           signal,
           body: JSON.stringify({ text: clean, voiceName }),
         });
+
+        if (res.status === 503) {
+          serverTtsUnavailableRef.current = true;
+          return false;
+        }
 
         if (res.ok && res.body) {
           const reader = res.body.getReader();
@@ -511,6 +610,8 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         void err;
       }
 
+      if (serverTtsUnavailableRef.current) return false;
+
       // Unary WAV fallback (/api/audio/tts) if streaming failed
       try {
         const wavRes = await apiFetch('/api/audio/tts', {
@@ -519,6 +620,10 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           signal,
           body: JSON.stringify({ text: clean, voiceName }),
         });
+        if (wavRes.status === 503) {
+          serverTtsUnavailableRef.current = true;
+          return false;
+        }
         if (wavRes.ok) {
           const data = (await wavRes.json()) as { audioBase64?: string };
           if (data.audioBase64) {
@@ -545,6 +650,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       const queueSignal: { resolve: (() => void) | null } = { resolve: null };
 
       const enqueueTtsSegment = (seg: string) => {
+        if (serverTtsUnavailableRef.current) return;
         const cleaned = sanitizeSpokenText(seg);
         if (!cleaned) return;
         ttsQueue.push(cleaned);
@@ -554,9 +660,10 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       };
 
       const ttsWorker = (async () => {
+        if (serverTtsUnavailableRef.current) return;
         ttsStreamInFlightRef.current = true;
         try {
-          while (!cancelled && !abort.signal.aborted) {
+          while (!cancelled && !abort.signal.aborted && !serverTtsUnavailableRef.current) {
             if (ttsQueue.length === 0) {
               if (textDone) break;
               await new Promise<void>((resolve) => {
@@ -630,7 +737,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
                 sentenceBuffer += p.text;
                 setAssistantTranscript(fullReply);
 
-                // Extract complete sentences early so Nova begins speaking promptly
+                // Extract complete sentences early when server TTS is streaming
                 const boundaryMatch = sentenceBuffer.match(/^([\s\S]{18,}?[.!?。！？\n])\s+([\s\S]*)$/);
                 if (boundaryMatch) {
                   enqueueTtsSegment(boundaryMatch[1]);
@@ -676,111 +783,240 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       }
 
       if (fullReply.trim() && !ttsWorked) {
-        // Last-resort browser speech synthesis if server TTS was unavailable
-        const synthOk = await speakWithBrowserTts(fullReply);
-        if (!synthOk) {
-          setStatusError('Spoken voice audio could not be played right now.');
-          setOrbStateSync('error');
-          return;
-        }
+        // Speak using browser SpeechSynthesis (pauses SpeechRec while speaking so echo never self-interrupts)
+        await speakWithBrowserTts(fullReply);
       }
 
+      if (cancelled || abort.signal.aborted) return;
+
       syncSpeakingEndCheck();
-      if (activeSourcesRef.current.size === 0 && !cancelled && !abort.signal.aborted) {
+      if (activeSourcesRef.current.size === 0 && !isAssistantSpeakingRef.current) {
         setOrbStateSync('listening');
+        resumeSpeechRecRef.current?.();
       }
     };
 
     const activateBrowserSpeechRecBackup = (): boolean => {
-      const SpeechRec =
-        (
-          window as unknown as {
-            SpeechRecognition?: new () => unknown;
-            webkitSpeechRecognition?: new () => unknown;
-          }
-        ).SpeechRecognition ||
-        (window as unknown as { webkitSpeechRecognition?: new () => unknown })
-          .webkitSpeechRecognition;
+      const w = window as unknown as {
+        SpeechRecognition?: new () => VoiceSpeechRecInstance;
+        webkitSpeechRecognition?: new () => VoiceSpeechRecInstance;
+      };
+      const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
       if (!SpeechRec || cancelled) return false;
 
-      const rec = new SpeechRec() as {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: (ev: {
-          resultIndex: number;
-          results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-        }) => void;
-        onerror: (ev: { error?: string }) => void;
-        onend: () => void;
-        start: () => void;
-        stop: () => void;
-      };
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = 'en-US';
-      recognitionRef.current = rec;
+      speechRecModeRef.current = true;
+      turnModeRef.current = true;
+
+      // On iOS, release any concurrent getUserMedia capture so webkitSpeechRecognition owns the mic cleanly
+      if (isLikelyIOS()) {
+        try {
+          processorRef.current?.disconnect();
+        } catch {
+          // Ignore
+        }
+        processorRef.current = null;
+        if (micStreamRef.current) {
+          micStreamRef.current.getTracks().forEach((t) => t.stop());
+          micStreamRef.current = null;
+        }
+        if (inputCtxRef.current) {
+          inputCtxRef.current.close().catch(() => undefined);
+          inputCtxRef.current = null;
+        }
+        if (speechPulseTimerRef.current !== null) {
+          window.clearInterval(speechPulseTimerRef.current);
+        }
+        speechPulseTimerRef.current = window.setInterval(() => {
+          if (cancelled || mutedRef.current || orbStateRef.current !== 'listening') {
+            inputEnergyRef.current = 0;
+            return;
+          }
+          const since = Date.now() - speechPulseAtRef.current;
+          inputEnergyRef.current = since < 650 ? 0.55 : 0.14;
+        }, 90);
+      }
+
       let fatalRecError = false;
 
-      rec.onresult = async (ev) => {
-        if (cancelled || mutedRef.current) return;
-        let interim = '';
-        let finalText = '';
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const res = ev.results[i];
-          if (res.isFinal) finalText += res[0].transcript;
-          else interim += res[0].transcript;
+      const submitSpokenPrompt = async (promptText: string) => {
+        const cleaned = promptText.trim();
+        if (!cleaned || isTurnBusyRef.current || cancelled || mutedRef.current) return;
+        interimBufferRef.current = '';
+        if (speechCommitTimerRef.current !== null) {
+          window.clearTimeout(speechCommitTimerRef.current);
+          speechCommitTimerRef.current = null;
         }
-        const combined = (finalText || interim).trim();
-        if (combined) {
-          setUserTranscript(combined);
-          if (orbStateRef.current === 'speaking' || orbStateRef.current === 'processing') {
-            stopOutputPlayback();
-            turnAbortRef.current?.abort();
-            setOrbStateSync('interrupted');
+        isTurnBusyRef.current = true;
+        const abort = new AbortController();
+        turnAbortRef.current = abort;
+        try {
+          await runSpokenChatTurn(cleaned, abort);
+        } finally {
+          if (turnAbortRef.current === abort) {
+            turnAbortRef.current = null;
           }
-        }
-        if (finalText.trim() && !isTurnBusyRef.current) {
-          isTurnBusyRef.current = true;
-          const abort = new AbortController();
-          turnAbortRef.current = abort;
-          try {
-            await runSpokenChatTurn(finalText.trim(), abort);
-          } finally {
-            isTurnBusyRef.current = false;
-          }
+          isTurnBusyRef.current = false;
         }
       };
 
-      rec.onerror = (ev) => {
-        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
-          fatalRecError = true;
-          setStatusError('Voice recognition permission is blocked in this browser.');
-          setOrbStateSync('error');
+      const startRec = () => {
+        if (
+          cancelled ||
+          fatalRecError ||
+          !speechRecModeRef.current ||
+          isAssistantSpeakingRef.current ||
+          mutedRef.current
+        ) {
+          return;
         }
-      };
-
-      rec.onend = () => {
-        if (!cancelled && !fatalRecError && turnModeRef.current && recognitionRef.current === rec) {
+        const prevRec = recognitionRef.current;
+        if (prevRec) {
+          prevRec.onstart = null;
+          prevRec.onsoundstart = null;
+          prevRec.onspeechstart = null;
+          prevRec.onresult = null;
+          prevRec.onerror = null;
+          prevRec.onend = null;
           try {
-            rec.start();
+            prevRec.abort();
           } catch {
-            // Ignore restart race
+            // Ignore
           }
+        }
+
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+        recognitionRef.current = rec;
+
+        rec.onstart = () => {
+          if (!cancelled && !isTurnBusyRef.current && !isAssistantSpeakingRef.current) {
+            setOrbStateSync('listening');
+          }
+        };
+        rec.onsoundstart = () => {
+          speechPulseAtRef.current = Date.now();
+        };
+        rec.onspeechstart = () => {
+          speechPulseAtRef.current = Date.now();
+        };
+
+        rec.onresult = (ev) => {
+          if (
+            cancelled ||
+            mutedRef.current ||
+            isAssistantSpeakingRef.current ||
+            isTurnBusyRef.current
+          ) {
+            return;
+          }
+          speechPulseAtRef.current = Date.now();
+
+          let interim = '';
+          let finalText = '';
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const res = ev.results[i];
+            const piece = res?.[0]?.transcript ?? '';
+            if (!piece) continue;
+            if (res.isFinal) finalText = `${finalText} ${piece}`.trim();
+            else interim = `${interim} ${piece}`.trim();
+          }
+
+          const combined = (finalText || interim).trim();
+          if (combined) {
+            setUserTranscript(combined);
+          }
+
+          if (finalText.trim()) {
+            void submitSpokenPrompt(finalText.trim());
+            return;
+          }
+
+          if (interim.trim()) {
+            interimBufferRef.current = interim.trim();
+            if (speechCommitTimerRef.current !== null) {
+              window.clearTimeout(speechCommitTimerRef.current);
+            }
+            speechCommitTimerRef.current = window.setTimeout(() => {
+              speechCommitTimerRef.current = null;
+              if (interimBufferRef.current && !isTurnBusyRef.current && !isAssistantSpeakingRef.current) {
+                void submitSpokenPrompt(interimBufferRef.current);
+              }
+            }, 1350);
+          }
+        };
+
+        rec.onerror = (ev) => {
+          if (cancelled || recognitionRef.current !== rec) return;
+          const code = ev?.error || '';
+          if (code === 'no-speech' || code === 'aborted') return;
+          if (code === 'not-allowed' || code === 'service-not-allowed') {
+            fatalRecError = true;
+            setStatusError('Microphone or voice recognition permission is blocked in this browser.');
+            setOrbStateSync('error');
+          } else if (code === 'audio-capture') {
+            fatalRecError = true;
+            setStatusError('No microphone input was detected.');
+            setOrbStateSync('error');
+          }
+        };
+
+        rec.onend = () => {
+          if (
+            cancelled ||
+            fatalRecError ||
+            !speechRecModeRef.current ||
+            recognitionRef.current !== rec ||
+            isAssistantSpeakingRef.current ||
+            mutedRef.current
+          ) {
+            return;
+          }
+          if (speechRestartTimerRef.current !== null) {
+            window.clearTimeout(speechRestartTimerRef.current);
+          }
+          speechRestartTimerRef.current = window.setTimeout(() => {
+            speechRestartTimerRef.current = null;
+            startRec();
+          }, 160);
+        };
+
+        try {
+          rec.start();
+          if (!isTurnBusyRef.current && !isAssistantSpeakingRef.current) {
+            setOrbStateSync('listening');
+          }
+        } catch {
+          if (speechRestartTimerRef.current !== null) {
+            window.clearTimeout(speechRestartTimerRef.current);
+          }
+          speechRestartTimerRef.current = window.setTimeout(() => {
+            speechRestartTimerRef.current = null;
+            startRec();
+          }, 220);
         }
       };
 
-      try {
-        rec.start();
-        setOrbStateSync('listening');
-        return true;
-      } catch {
-        return false;
-      }
+      resumeSpeechRecRef.current = () => {
+        if (cancelled || fatalRecError || !speechRecModeRef.current || mutedRef.current || isAssistantSpeakingRef.current) {
+          return;
+        }
+        if (speechRestartTimerRef.current !== null) {
+          window.clearTimeout(speechRestartTimerRef.current);
+        }
+        speechRestartTimerRef.current = window.setTimeout(() => {
+          speechRestartTimerRef.current = null;
+          startRec();
+        }, 280);
+      };
+
+      startRec();
+      return true;
     };
 
     const processAudioTurnFromWav = async (wavChunks: Int16Array[]) => {
-      if (cancelled || isTurnBusyRef.current || wavChunks.length === 0) return;
+      if (cancelled || isTurnBusyRef.current || speechRecModeRef.current || wavChunks.length === 0) return;
       isTurnBusyRef.current = true;
 
       const abort = new AbortController();
@@ -803,10 +1039,11 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         if (abort.signal.aborted || cancelled) return;
 
         if (transRes.status === 503) {
-          // Server lacks Gemini STT credentials: fall back cleanly to browser speech recognition if available
+          serverTtsUnavailableRef.current = true;
+          isTurnBusyRef.current = false;
           const startedRec = activateBrowserSpeechRecBackup();
           if (!startedRec) {
-            setStatusError('Voice mode requires Gemini speech support on the server.');
+            setStatusError('Live voice requires browser speech recognition (Chrome or Safari) or server voice configuration.');
             setOrbStateSync('error');
           }
           return;
@@ -855,6 +1092,16 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       wsRef.current = null;
       setReconnectAttempt(0);
       setStatusError(null);
+
+      if (!voiceServerAvailable) {
+        const started = activateBrowserSpeechRecBackup();
+        if (!started) {
+          setStatusError('Live voice input requires browser speech recognition (Chrome or Safari) or server voice configuration.');
+          setOrbStateSync('error');
+        }
+        return;
+      }
+
       setOrbStateSync('listening');
     };
 
@@ -1096,7 +1343,10 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       handleUnlockAudioTap();
       attemptCount = 0;
       turnModeRef.current = false;
+      speechRecModeRef.current = false;
       isTurnBusyRef.current = false;
+      isAssistantSpeakingRef.current = false;
+      serverTtsUnavailableRef.current = !voiceServerAvailable;
       stopOutputPlayback();
       clearTurnTimers();
       clearSocketTimers();
@@ -1119,6 +1369,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         if (orbStateRef.current === 'error' || orbStateRef.current === 'connecting') {
           setStatusError(null);
           setOrbStateSync('listening');
+          resumeSpeechRecRef.current?.();
         }
         return;
       }
@@ -1145,6 +1396,21 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
 
     async function startLive() {
       try {
+        // Fast path when server voice/Gemini STT is unconfigured and browser SpeechRecognition is available
+        if (!voiceLiveWebSocket && !voiceServerAvailable) {
+          const w = window as unknown as {
+            SpeechRecognition?: unknown;
+            webkitSpeechRecognition?: unknown;
+          };
+          if (w.SpeechRecognition || w.webkitSpeechRecognition) {
+            activateTurnBasedVoiceMode();
+            return;
+          }
+          throw new Error(
+            'Live voice input requires browser speech recognition (Chrome or Safari) or server voice configuration.'
+          );
+        }
+
         if (!navigator.mediaDevices?.getUserMedia) {
           throw new Error('Microphone access is not supported in this browser context.');
         }
@@ -1304,6 +1570,11 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             return;
           }
 
+          // When Browser SpeechRecognition owns input, only update orb energy meter — do not capture WAV turns
+          if (speechRecModeRef.current) {
+            return;
+          }
+
           // ---- Mode B: Universal Two-Way Audio VAD + Streaming TTS Turn Pipeline ----
           // Maintain rolling ~320ms pre-roll buffer
           preRollChunks.push(pcm16);
@@ -1372,7 +1643,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
               const peak = turnMaxRms;
               resetTurnCapture();
 
-              if (speechDuration >= 280 && peak >= 0.025) {
+              if (speechDuration >= 260 && peak >= 0.018) {
                 void processAudioTurnFromWav(captured);
               }
             }
@@ -1402,7 +1673,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       manualRetryRef.current = null;
       cleanupSession();
     };
-  }, [open, voiceName, voiceLiveWebSocket, cleanupSession, clearSocketTimers, clearTurnTimers, stopOutputPlayback, handleUnlockAudioTap, onTurnPersisted, setOrbStateSync]);
+  }, [open, voiceName, voiceLiveWebSocket, voiceServerAvailable, cleanupSession, clearSocketTimers, clearTurnTimers, stopOutputPlayback, handleUnlockAudioTap, onTurnPersisted, setOrbStateSync]);
 
   // Animated Canvas Voice Orb (organic fluid blue energy)
   useEffect(() => {
@@ -1578,15 +1849,30 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
 
       {/* Center Conversational Orb + Real-Time Progressive Transcript */}
       <div className="flex-1 flex flex-col items-center justify-center gap-6 max-w-xl w-full mx-auto text-center">
-        <div className="relative flex items-center justify-center">
+        <button
+          type="button"
+          onClick={() => {
+            handleUnlockAudioTap();
+            if (orbState === 'speaking') {
+              stopOutputPlayback();
+              setOrbStateSync('listening');
+              resumeSpeechRecRef.current?.();
+            }
+          }}
+          className="relative flex items-center justify-center rounded-full cursor-pointer focus:outline-none"
+          aria-label={orbState === 'speaking' ? 'Tap to interrupt Nova' : 'Nova voice orb'}
+        >
           <canvas
             ref={canvasRef}
             className="w-[260px] h-[260px] sm:w-[300px] sm:h-[300px]"
             aria-hidden="true"
           />
-        </div>
+        </button>
 
-        <p className="text-sm font-medium text-blue-200/90 tracking-wide">{stateLabel}</p>
+        <p className="text-sm font-medium text-blue-200/90 tracking-wide">
+          {stateLabel}
+          {orbState === 'speaking' ? ' · Tap orb to interrupt' : ''}
+        </p>
 
         {audioNeedsUnlock && (
           <button
@@ -1595,7 +1881,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             className="min-h-[40px] px-5 rounded-[50px] bg-blue-600/85 hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
           >
             <Volume2 className="w-4 h-4" />
-            <span>Tap to enable Nova’s audio</span>
+            <span>Tap to play Nova’s voice</span>
           </button>
         )}
 
@@ -1635,7 +1921,20 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           type="button"
           onClick={() => {
             handleUnlockAudioTap();
-            setMuted((m) => !m);
+            setMuted((m) => {
+              const nextMuted = !m;
+              mutedRef.current = nextMuted;
+              if (nextMuted) {
+                try {
+                  recognitionRef.current?.abort();
+                } catch {
+                  // Ignore
+                }
+              } else {
+                resumeSpeechRecRef.current?.();
+              }
+              return nextMuted;
+            });
           }}
           className={`min-h-[56px] min-w-[56px] flex items-center justify-center rounded-full border transition-all cursor-pointer ${
             muted

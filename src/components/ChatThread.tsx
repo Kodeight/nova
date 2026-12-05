@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { MarkdownMessage } from './MarkdownMessage';
 import { apiFetch } from '../lib/authClient';
+import { speakTextWithBrowserTts, unlockVoiceOutputContext } from '../lib/voiceAudio';
 import type { MessageItem } from '../types';
 
 interface ChatThreadProps {
@@ -51,6 +52,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const browserTtsCancelRef = useRef<(() => void) | null>(null);
 
   // Scroll-to-start behavior: align viewport with the beginning of a new response,
   // and never hijack user scrolling downward on every streaming token delta.
@@ -112,6 +114,8 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   useEffect(() => {
     return () => {
       audioRef.current?.pause();
+      browserTtsCancelRef.current?.();
+      browserTtsCancelRef.current = null;
     };
   }, []);
 
@@ -125,13 +129,34 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     }
   };
 
+  const stopAllSpeech = () => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    browserTtsCancelRef.current?.();
+    browserTtsCancelRef.current = null;
+  };
+
+  const speakWithFallback = async (id: string, text: string) => {
+    const controller = speakTextWithBrowserTts(text);
+    browserTtsCancelRef.current = controller.cancel;
+    const ok = await controller.promise;
+    if (browserTtsCancelRef.current === controller.cancel) {
+      browserTtsCancelRef.current = null;
+      setSpeakingId((cur) => (cur === id ? null : cur));
+    }
+    if (!ok) {
+      setSpeakingId((cur) => (cur === id ? null : cur));
+    }
+  };
+
   const handleSpeak = async (id: string, text: string) => {
     if (speakingId === id) {
-      audioRef.current?.pause();
+      stopAllSpeech();
       setSpeakingId(null);
       return;
     }
-    audioRef.current?.pause();
+    unlockVoiceOutputContext();
+    stopAllSpeech();
     setSpeakingId(id);
     try {
       const res = await apiFetch('/api/audio/tts', {
@@ -142,21 +167,23 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         body: JSON.stringify({ text }),
       });
       if (!res.ok) {
-        setSpeakingId(null);
+        await speakWithFallback(id, text);
         return;
       }
       const data = (await res.json()) as { audioBase64?: string };
       if (!data.audioBase64) {
-        setSpeakingId(null);
+        await speakWithFallback(id, text);
         return;
       }
       const audio = new Audio(`data:audio/wav;base64,${data.audioBase64}`);
       audioRef.current = audio;
-      audio.onended = () => setSpeakingId(null);
-      audio.onerror = () => setSpeakingId(null);
+      audio.onended = () => setSpeakingId((cur) => (cur === id ? null : cur));
+      audio.onerror = () => {
+        void speakWithFallback(id, text);
+      };
       await audio.play();
     } catch {
-      setSpeakingId(null);
+      await speakWithFallback(id, text);
     }
   };
 

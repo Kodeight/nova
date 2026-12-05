@@ -136,6 +136,7 @@ export default function App() {
   const [settings, setSettings] = useState<NovaSettings>(DEFAULT_SETTINGS);
   const [imageCap, setImageCap] = useState<{ available: boolean }>({ available: true });
   const [voiceLiveWebSocket, setVoiceLiveWebSocket] = useState<boolean>(true);
+  const [voiceServerAvailable, setVoiceServerAvailable] = useState<boolean>(true);
 
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -456,11 +457,15 @@ export default function App() {
       if (pRes.ok) {
         const pData = (await pRes.json()) as {
           imageGeneration: { available: boolean };
+          voiceLiveAvailable?: boolean;
           voiceLiveWebSocket?: boolean;
         };
         if (activeUserIdRef.current !== targetUserId) return;
         if (pData.imageGeneration) {
           setImageCap({ available: Boolean(pData.imageGeneration.available) });
+        }
+        if (typeof pData.voiceLiveAvailable === 'boolean') {
+          setVoiceServerAvailable(pData.voiceLiveAvailable);
         }
         if (typeof pData.voiceLiveWebSocket === 'boolean') {
           setVoiceLiveWebSocket(pData.voiceLiveWebSocket);
@@ -1183,8 +1188,8 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative z-10">
         {/* Minimal Navigation Header (No separate Settings icon; Account access on mobile) */}
-        <header className="pt-[max(26px,calc(env(safe-area-inset-top)+20px))] lg:pt-2.5 pb-1 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shrink-0 relative z-30">
-          <div className="min-h-[48px] sm:min-h-[52px] px-3.5 sm:px-6 flex items-center justify-between gap-3">
+        <header className="pt-[max(34px,calc(env(safe-area-inset-top)+24px))] lg:pt-2.5 pb-1.5 pl-[max(6px,env(safe-area-inset-left))] pr-[max(6px,env(safe-area-inset-right))] shrink-0 relative z-30">
+          <div className="min-h-[48px] sm:min-h-[52px] px-3 sm:px-6 flex items-center justify-between gap-3">
             {/* Left: Mobile drawer trigger / Desktop collapsed expand & quick new chat */}
             <div className="flex items-center gap-1.5 min-w-0">
               <button
@@ -1504,6 +1509,7 @@ export default function App() {
         conversationId={activeConversationId}
         voiceName={settings.voiceName}
         voiceLiveWebSocket={voiceLiveWebSocket}
+        voiceServerAvailable={voiceServerAvailable}
         onClose={() => setVoiceOpen(false)}
         onTurnPersisted={handleVoiceTurnPersisted}
       />

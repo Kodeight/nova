@@ -60,13 +60,11 @@ export const Composer: React.FC<ComposerProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
-  const holdTimerRef = useRef<number | null>(null);
-  const triggeredByHoldRef = useRef<boolean>(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
 
   const focusInputAtEnd = () => {
-    requestAnimationFrame(() => {
+    const applyFocus = () => {
       const el = textareaRef.current;
       if (!el) return;
       el.focus();
@@ -76,7 +74,9 @@ export const Composer: React.FC<ComposerProps> = ({
       } catch {
         // Ignore selection errors
       }
-    });
+    };
+    requestAnimationFrame(applyFocus);
+    window.setTimeout(applyFocus, 50);
   };
 
   const dictation = useLiveDictation({
@@ -114,15 +114,6 @@ export const Composer: React.FC<ComposerProps> = ({
     return () => window.removeEventListener('click', handleClick);
   }, [menuOpen]);
 
-  // Cleanup hold timer on unmount
-  useEffect(() => {
-    return () => {
-      if (holdTimerRef.current !== null) {
-        window.clearTimeout(holdTimerRef.current);
-      }
-    };
-  }, []);
-
   const hasText = value.trim().length > 0;
   const canSend = (hasText || attachments.length > 0) && !uploading && !disabled;
   const isDictating = dictation.status !== 'idle';
@@ -150,39 +141,10 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const triggerStartDictation = () => {
+  const handleMicClick = () => {
     if (disabled || uploading || dictation.status !== 'idle') return;
     setMenuOpen(false);
     void dictation.startDictation();
-  };
-
-  const handleMicPointerDown = () => {
-    if (disabled || uploading || dictation.status !== 'idle') return;
-    triggeredByHoldRef.current = false;
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-    }
-    holdTimerRef.current = window.setTimeout(() => {
-      holdTimerRef.current = null;
-      triggeredByHoldRef.current = true;
-      triggerStartDictation();
-    }, 240);
-  };
-
-  const clearMicHoldTimer = () => {
-    if (holdTimerRef.current !== null) {
-      window.clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-  };
-
-  const handleMicClick = () => {
-    clearMicHoldTimer();
-    if (triggeredByHoldRef.current) {
-      triggeredByHoldRef.current = false;
-      return;
-    }
-    triggerStartDictation();
   };
 
   const handleSendFromComposer = async () => {
@@ -456,7 +418,11 @@ export const Composer: React.FC<ComposerProps> = ({
               ref={textareaRef}
               rows={1}
               value={value}
-              onChange={(e) => onChange(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                dictation.syncManualEdit(next);
+                onChange(next);
+              }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={isDictating ? 'Speak now — words appear here...' : 'Ask anything...'}
@@ -514,10 +480,6 @@ export const Composer: React.FC<ComposerProps> = ({
                   <button
                     ref={micBtnRef}
                     type="button"
-                    onPointerDown={handleMicPointerDown}
-                    onPointerUp={clearMicHoldTimer}
-                    onPointerCancel={clearMicHoldTimer}
-                    onPointerLeave={clearMicHoldTimer}
                     onClick={handleMicClick}
                     disabled={disabled || uploading}
                     className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
@@ -526,7 +488,7 @@ export const Composer: React.FC<ComposerProps> = ({
                         : 'text-slate-200 hover:text-white hover:bg-white/10'
                     }`}
                     aria-label="Dictate voice to text"
-                    title="Tap or hold to dictate"
+                    title="Dictate voice to text"
                   >
                     <Mic className="w-[19px] h-[19px]" />
                   </button>
@@ -561,15 +523,11 @@ export const Composer: React.FC<ComposerProps> = ({
                   <button
                     ref={micBtnRef}
                     type="button"
-                    onPointerDown={handleMicPointerDown}
-                    onPointerUp={clearMicHoldTimer}
-                    onPointerCancel={clearMicHoldTimer}
-                    onPointerLeave={clearMicHoldTimer}
                     onClick={handleMicClick}
                     disabled={disabled || uploading}
                     className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer shadow-md shadow-blue-600/30 disabled:opacity-45"
                     aria-label="Dictate voice to text"
-                    title="Tap or hold to dictate"
+                    title="Dictate voice to text"
                   >
                     <Mic className="w-5 h-5" />
                   </button>

@@ -1,4 +1,5 @@
 let sharedOutputCtx: AudioContext | null = null;
+let speechSynthesisPrimed = false;
 
 function getAudioContextCtor(): typeof AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -26,11 +27,32 @@ export function createSafeAudioContext(preferredSampleRate?: number): AudioConte
   }
 }
 
+export function primeBrowserSpeechSynthesis(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.getVoices();
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+    if (!speechSynthesisPrimed && !window.speechSynthesis.speaking) {
+      const primer = new SpeechSynthesisUtterance(' ');
+      primer.volume = 0;
+      primer.rate = 10;
+      window.speechSynthesis.speak(primer);
+      speechSynthesisPrimed = true;
+    }
+  } catch {
+    // Ignore restricted synthesis contexts
+  }
+}
+
 /**
  * Must be invoked synchronously inside a user tap/click handler on iOS Safari / PWA
- * so Web Audio playback stays unlocked after async getUserMedia / WebSocket setup.
+ * so Web Audio playback and SpeechSynthesis stay unlocked after async requests.
  */
 export function unlockVoiceOutputContext(): AudioContext | null {
+  primeBrowserSpeechSynthesis();
+
   if (!sharedOutputCtx || sharedOutputCtx.state === 'closed') {
     sharedOutputCtx = createSafeAudioContext(24000);
   }
@@ -203,4 +225,157 @@ export function sanitizeSpokenText(input: string): string {
     .replace(/[*_~>#]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function splitSpeechChunks(text: string, maxLen = 210): string[] {
+  const sentences = text
+    .split(/(?<=[.!?。！？])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const chunks: string[] = [];
+  for (const s of sentences) {
+    if (s.length <= maxLen) {
+      chunks.push(s);
+    } else {
+      const words = s.split(/\s+/);
+      let current = '';
+      for (const w of words) {
+        if (!current) {
+          current = w;
+        } else if (current.length + 1 + w.length <= maxLen) {
+          current += ` ${w}`;
+        } else {
+          chunks.push(current);
+          current = w;
+        }
+      }
+      if (current) chunks.push(current);
+    }
+  }
+  return chunks.length > 0 ? chunks : [text];
+}
+
+function pickBestBrowserVoice(langHint: string): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices || voices.length === 0) return null;
+  const baseLang = (langHint || 'en').split('-')[0].toLowerCase();
+  const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(baseLang));
+  const pool = matching.length > 0 ? matching : voices;
+  return (
+    pool.find((v) => /natural|samantha|ava|allison|google.*us|aria|jenny|daniel|karen/i.test(v.name)) ||
+    pool.find((v) => v.localService) ||
+    pool[0] ||
+    null
+  );
+}
+
+export function speakTextWithBrowserTts(
+  rawText: string,
+  options?: {
+    onStart?: () => void;
+    onChunkEnd?: () => void;
+    rate?: number;
+  }
+): { cancel: () => void; promise: Promise<boolean> } {
+  let cancelledByCaller = false;
+  let activeTimer: number | null = null;
+
+  const cancel = () => {
+    cancelledByCaller = true;
+    if (activeTimer !== null) {
+      window.clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const promise = (async (): Promise<boolean> => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return false;
+    }
+    const clean = sanitizeSpokenText(rawText);
+    if (!clean) return false;
+
+    try {
+      window.speechSynthesis.cancel();
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+    } catch {
+      // Ignore
+    }
+
+    // Small tick after cancel() prevents Chrome/Safari from dropping the next speak() call
+    await new Promise((r) => setTimeout(r, 40));
+    if (cancelledByCaller) return false;
+
+    const chunks = splitSpeechChunks(clean);
+    const langHint = (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+    const preferredVoice = pickBestBrowserVoice(langHint);
+    let startedAny = false;
+
+    for (const chunk of chunks) {
+      if (cancelledByCaller) return startedAny;
+      const chunkOk = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (activeTimer !== null) {
+            window.clearTimeout(activeTimer);
+            activeTimer = null;
+          }
+          resolve(ok);
+        };
+
+        try {
+          const utter = new SpeechSynthesisUtterance(chunk);
+          utter.lang = preferredVoice?.lang || langHint;
+          if (preferredVoice) utter.voice = preferredVoice;
+          if (options?.rate) utter.rate = options.rate;
+
+          utter.onstart = () => {
+            if (!startedAny) {
+              startedAny = true;
+              options?.onStart?.();
+            }
+          };
+          utter.onend = () => {
+            options?.onChunkEnd?.();
+            finish(true);
+          };
+          utter.onerror = () => finish(false);
+
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
+          window.speechSynthesis.speak(utter);
+
+          // Startup guard: if browser didn't begin speaking/queueing within 2.5s, resolve false
+          activeTimer = window.setTimeout(() => {
+            if (!settled && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+              finish(false);
+            }
+          }, 2500);
+        } catch {
+          finish(false);
+        }
+      });
+
+      if (!chunkOk) {
+        return startedAny;
+      }
+    }
+
+    return true;
+  })();
+
+  return { cancel, promise };
 }
