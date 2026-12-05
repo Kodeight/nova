@@ -3,11 +3,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { PDFParse } from 'pdf-parse';
-import mammoth from 'mammoth';
-import ExcelJS from 'exceljs';
-import AdmZip from 'adm-zip';
-import * as tar from 'tar';
 import {
   UPLOAD_DIR,
   createAttachmentRecord,
@@ -84,12 +79,45 @@ function stripRtf(rtf: string): string {
     .trim();
 }
 
+function ensurePdfDomPolyfills(): void {
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.DOMMatrix === 'undefined') {
+    g.DOMMatrix = class DOMMatrix {
+      a = 1;
+      b = 0;
+      c = 0;
+      d = 1;
+      e = 0;
+      f = 0;
+      is2D = true;
+      isIdentity = true;
+    };
+  }
+  if (typeof g.ImageData === 'undefined') {
+    g.ImageData = class ImageData {
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        this.data = new Uint8ClampedArray(width * height * 4);
+      }
+    };
+  }
+  if (typeof g.Path2D === 'undefined') {
+    g.Path2D = class Path2D {};
+  }
+}
+
 async function extractSpreadsheet(filePath: string, ext: string): Promise<string> {
-  const workbook = new ExcelJS.Workbook();
   if (ext === '.csv') {
     const raw = fs.readFileSync(filePath, 'utf8');
     return raw.slice(0, 120_000);
   }
+  const excelMod = await import('exceljs');
+  const ExcelJS = excelMod.default ?? (excelMod as unknown as typeof import('exceljs'));
+  const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.readFile(filePath);
   const sections: string[] = [];
   workbook.eachSheet((sheet) => {
@@ -120,6 +148,8 @@ async function extractSpreadsheet(filePath: string, ext: string): Promise<string
 }
 
 async function extractZipOfficeXml(filePath: string, ext: string): Promise<string> {
+  const admMod = await import('adm-zip');
+  const AdmZip = admMod.default ?? (admMod as unknown as typeof import('adm-zip'));
   const zip = new AdmZip(filePath);
   const entries = zip.getEntries();
   const texts: string[] = [];
@@ -148,6 +178,8 @@ async function extractZipOfficeXml(filePath: string, ext: string): Promise<strin
 
 async function inspectArchive(filePath: string, ext: string): Promise<{ text: string; metadata: Record<string, unknown> }> {
   if (ext === '.zip') {
+    const admMod = await import('adm-zip');
+    const AdmZip = admMod.default ?? (admMod as unknown as typeof import('adm-zip'));
     const zip = new AdmZip(filePath);
     const entries = zip.getEntries();
     const treeLines: string[] = [];
@@ -188,7 +220,13 @@ async function inspectArchive(filePath: string, ext: string): Promise<{ text: st
   const fileExcerpts: string[] = [];
   let totalChars = 0;
 
-  await tar.t({
+  const tarMod = await import('tar');
+  const tarList = tarMod.t ?? (tarMod as unknown as { t?: typeof tarMod.t }).t;
+  if (!tarList) {
+    throw new Error('Archive reader unavailable.');
+  }
+
+  await tarList({
     file: filePath,
     onReadEntry: (entry) => {
       if (treeLines.length < 300) {
@@ -423,6 +461,8 @@ export async function processUploadedFile(
       extractedText = arch.text;
       metadata = arch.metadata;
     } else if (ext === '.pdf') {
+      ensurePdfDomPolyfills();
+      const { PDFParse } = await import('pdf-parse');
       const buf = fs.readFileSync(targetPath);
       const parser = new PDFParse({ data: buf });
       try {
@@ -433,7 +473,15 @@ export async function processUploadedFile(
         await parser.destroy().catch(() => undefined);
       }
     } else if (ext === '.docx') {
-      const result = await mammoth.extractRawText({ path: targetPath });
+      const mammothMod = (await import('mammoth')) as unknown as {
+        extractRawText?: (input: { path: string }) => Promise<{ value: string }>;
+        default?: { extractRawText?: (input: { path: string }) => Promise<{ value: string }> };
+      };
+      const extractRawText = mammothMod.extractRawText ?? mammothMod.default?.extractRawText;
+      if (!extractRawText) {
+        throw new Error('DOCX parser unavailable.');
+      }
+      const result = await extractRawText({ path: targetPath });
       extractedText = result.value.slice(0, 120_000);
     } else if (ext === '.xlsx' || ext === '.xls' || ext === '.csv') {
       extractedText = await extractSpreadsheet(targetPath, ext);

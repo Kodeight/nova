@@ -146,118 +146,12 @@
   pointer-events: none;
 }
 
-/* Gemini-inspired Refined Dotted Gradient Background (Reconnection Screen) */
-@keyframes nova-dot-field-drift-a {
-  0%, 100% {
-    transform: translate3d(-4%, -3%, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(5%, 4%, 0) scale(1.06);
-  }
-}
-
-@keyframes nova-dot-field-drift-b {
-  0%, 100% {
-    transform: translate3d(4%, 3%, 0) scale(1.04);
-  }
-  50% {
-    transform: translate3d(-5%, -4%, 0) scale(0.98);
-  }
-}
-
-.nova-reconnecting-bg {
-  background-color: #04070d;
-}
-
-.nova-reconnecting-bg.nova-reconnecting-light {
-  background-color: #eef4fb;
-}
-
-.nova-dot-gradient-mask {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  -webkit-mask-image:
-    radial-gradient(circle at 3px 3px, #000 1.15px, transparent 1.55px),
-    radial-gradient(circle at 9px 9px, #000 1.15px, transparent 1.55px);
-  mask-image:
-    radial-gradient(circle at 3px 3px, #000 1.15px, transparent 1.55px),
-    radial-gradient(circle at 9px 9px, #000 1.15px, transparent 1.55px);
-  -webkit-mask-size: 12px 12px;
-  mask-size: 12px 12px;
-  -webkit-mask-position: 0 0, 0 0;
-  mask-position: 0 0, 0 0;
-  opacity: 0.92;
-}
-
-.nova-dot-gradient-field-a,
-.nova-dot-gradient-field-b {
-  position: absolute;
-  inset: -32%;
-  pointer-events: none;
-  will-change: transform;
-}
-
-.nova-dot-gradient-field-a {
-  background-image:
-    radial-gradient(46% 42% at 24% 28%, rgba(6, 182, 212, 0.92) 0%, rgba(13, 148, 136, 0.45) 48%, transparent 78%),
-    radial-gradient(44% 44% at 76% 32%, rgba(37, 99, 235, 0.94) 0%, rgba(79, 70, 229, 0.42) 52%, transparent 80%),
-    radial-gradient(48% 40% at 48% 78%, rgba(15, 118, 110, 0.88) 0%, rgba(59, 130, 246, 0.35) 54%, transparent 82%);
-  animation: nova-dot-field-drift-a 18s ease-in-out infinite;
-}
-
-.nova-dot-gradient-field-b {
-  background-image:
-    radial-gradient(42% 40% at 68% 70%, rgba(45, 212, 191, 0.86) 0%, rgba(6, 182, 212, 0.36) 50%, transparent 78%),
-    radial-gradient(40% 38% at 28% 68%, rgba(59, 130, 246, 0.88) 0%, rgba(79, 70, 229, 0.38) 50%, transparent 80%),
-    radial-gradient(38% 36% at 52% 20%, rgba(34, 211, 238, 0.78) 0%, rgba(13, 148, 136, 0.32) 52%, transparent 80%);
-  animation: nova-dot-field-drift-b 24s ease-in-out infinite;
-}
-
-.nova-reconnecting-light .nova-dot-gradient-field-a {
-  background-image:
-    radial-gradient(46% 42% at 24% 28%, rgba(8, 145, 178, 0.82) 0%, rgba(13, 148, 136, 0.36) 50%, transparent 80%),
-    radial-gradient(44% 44% at 76% 32%, rgba(37, 99, 235, 0.84) 0%, rgba(67, 56, 202, 0.32) 52%, transparent 82%),
-    radial-gradient(48% 40% at 48% 78%, rgba(15, 118, 110, 0.78) 0%, rgba(37, 99, 235, 0.28) 54%, transparent 84%);
-}
-
-.nova-reconnecting-light .nova-dot-gradient-field-b {
-  background-image:
-    radial-gradient(42% 40% at 68% 70%, rgba(20, 184, 166, 0.78) 0%, rgba(6, 182, 212, 0.3) 52%, transparent 80%),
-    radial-gradient(40% 38% at 28% 68%, rgba(37, 99, 235, 0.76) 0%, rgba(79, 70, 229, 0.28) 52%, transparent 82%),
-    radial-gradient(38% 36% at 52% 20%, rgba(6, 182, 212, 0.72) 0%, rgba(13, 148, 136, 0.26) 54%, transparent 82%);
-}
-
-.nova-reconnecting-vignette {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(
-    ellipse 64% 48% at 50% 50%,
-    rgba(4, 7, 13, 0.36) 0%,
-    rgba(4, 7, 13, 0.14) 58%,
-    rgba(4, 7, 13, 0.38) 100%
-  );
-}
-
-.nova-reconnecting-light .nova-reconnecting-vignette {
-  background: radial-gradient(
-    ellipse 64% 48% at 50% 50%,
-    rgba(238, 244, 251, 0.48) 0%,
-    rgba(238, 244, 251, 0.18) 58%,
-    rgba(238, 244, 251, 0.38) 100%
-  );
-}
-
 @media (prefers-reduced-motion: reduce) {
   .nova-atmosphere-dark,
   .nova-atmosphere-midnight,
   .nova-atmosphere-light,
   .nova-ambient-glow,
-  .nova-diagonal-sheen,
-  .nova-dot-gradient-field-a,
-  .nova-dot-gradient-field-b {
+  .nova-diagonal-sheen {
     animation: none !important;
   }
 }
