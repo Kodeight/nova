@@ -14,7 +14,7 @@ export interface SessionCredentials {
 }
 
 export type BootRestoreResult =
-  | { status: 'authenticated'; session: SessionCredentials }
+  | { status: 'authenticated'; session: SessionCredentials; degraded?: boolean }
   | { status: 'unauthenticated' }
   | { status: 'network_error'; reason?: 'offline' | 'backend_unavailable' | 'network_error' };
 
@@ -305,7 +305,18 @@ async function performRefreshNetworkCall(): Promise<
       }
 
       if (res.status === 401) {
-        return { ok: false, fatal: true };
+        let code: string | undefined;
+        try {
+          const errData = (await res.json()) as { code?: string };
+          code = errData?.code;
+        } catch {
+          // Ignore malformed error body
+        }
+        // Only treat an explicit server revocation as fatal; never log out on transient gaps
+        if (code === 'SESSION_REVOKED') {
+          return { ok: false, fatal: true };
+        }
+        return { ok: false, fatal: false };
       }
 
       // Transient 403/429/5xx -> retry briefly before returning non-fatal error
@@ -373,17 +384,22 @@ export async function ensureFreshAccessToken(): Promise<string | null> {
   return currentToken;
 }
 
+function buildDegradedSession(cachedUser: AuthUser): SessionCredentials {
+  return {
+    user: cachedUser,
+    token: currentToken || '',
+    expiresAt: currentToken ? currentExpiresAt : 0,
+  };
+}
+
 export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
   const cachedUser = getOfflineCachedUser();
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     if (cachedUser) {
       return {
         status: 'authenticated',
-        session: {
-          user: cachedUser,
-          token: currentToken || 'offline-token',
-          expiresAt: Date.now() + 86400000,
-        },
+        session: buildDegradedSession(cachedUser),
+        degraded: true,
       };
     }
     return { status: 'network_error', reason: 'offline' };
@@ -408,22 +424,34 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
 
       if (!res.ok) {
         if (res.status === 401) {
-          setOfflineCachedUser(null);
-          return { status: 'unauthenticated' };
+          let code: string | undefined;
+          try {
+            const errData = (await res.json()) as { code?: string };
+            code = errData?.code;
+          } catch {
+            // Ignore malformed error body
+          }
+          if (code === 'SESSION_REVOKED' || !cachedUser) {
+            clearLocalSession(false);
+            return { status: 'unauthenticated' };
+          }
+          return {
+            status: 'authenticated',
+            session: buildDegradedSession(cachedUser),
+            degraded: true,
+          };
+        }
+
+        if (attempt === 0 && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
+          continue;
         }
         if (cachedUser) {
           return {
             status: 'authenticated',
-            session: {
-              user: cachedUser,
-              token: currentToken || 'cached-token',
-              expiresAt: Date.now() + 86400000,
-            },
+            session: buildDegradedSession(cachedUser),
+            degraded: true,
           };
-        }
-        if (attempt === 0 && res.status >= 500) {
-          await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
-          continue;
         }
         return { status: 'network_error', reason: 'backend_unavailable' };
       }
@@ -433,11 +461,8 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         if (cachedUser) {
           return {
             status: 'authenticated',
-            session: {
-              user: cachedUser,
-              token: currentToken || 'cached-token',
-              expiresAt: Date.now() + 86400000,
-            },
+            session: buildDegradedSession(cachedUser),
+            degraded: true,
           };
         }
         return { status: 'network_error', reason: 'backend_unavailable' };
@@ -448,6 +473,7 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         user?: AuthUser;
         token?: string;
         expiresAt?: number;
+        code?: string;
       };
 
       if (data.authenticated && data.user && data.token && data.expiresAt) {
@@ -457,23 +483,20 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
           expiresAt: data.expiresAt,
         };
         applyLocalSession(session, false);
-        return { status: 'authenticated', session };
+        return { status: 'authenticated', session, degraded: false };
       }
 
-      if (cachedUser && !data.authenticated) {
-        // If server returns unauthenticated due to a transient issue but we have cached user, verify via refresh or keep session
-        return {
-          status: 'authenticated',
-          session: {
-            user: cachedUser,
-            token: currentToken || 'cached-token',
-            expiresAt: Date.now() + 86400000,
-          },
-        };
+      // Only log out when the server confirms the session was revoked or no local user exists
+      if (data.code === 'SESSION_REVOKED' || !cachedUser) {
+        clearLocalSession(false);
+        return { status: 'unauthenticated' };
       }
 
-      setOfflineCachedUser(null);
-      return { status: 'unauthenticated' };
+      return {
+        status: 'authenticated',
+        session: buildDegradedSession(cachedUser),
+        degraded: true,
+      };
     } catch {
       if (attempt === 0) {
         await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
@@ -482,11 +505,8 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
       if (cachedUser) {
         return {
           status: 'authenticated',
-          session: {
-            user: cachedUser,
-            token: currentToken || 'cached-token',
-            expiresAt: Date.now() + 86400000,
-          },
+          session: buildDegradedSession(cachedUser),
+          degraded: true,
         };
       }
       const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -496,11 +516,8 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
   if (cachedUser) {
     return {
       status: 'authenticated',
-      session: {
-        user: cachedUser,
-        token: currentToken || 'cached-token',
-        expiresAt: Date.now() + 86400000,
-      },
+      session: buildDegradedSession(cachedUser),
+      degraded: true,
     };
   }
   return { status: 'network_error', reason: 'network_error' };
@@ -514,7 +531,7 @@ export async function apiFetch(
   const token = await ensureFreshAccessToken();
   const buildHeaders = (t: string | null) => {
     const h = getNovaRequestHeaders(fetchInit.headers);
-    if (t) {
+    if (t && t.length > 0) {
       h.set('Authorization', `Bearer ${t}`);
     }
     return h;

@@ -29,6 +29,7 @@ import {
   apiFetch,
   clearUserScopedStorage,
   ensureFreshAccessToken,
+  getInMemoryAccessToken,
   getNovaRequestHeaders,
   getOfflineCachedUser,
   getOfflineWorkspaceCache,
@@ -119,6 +120,7 @@ export default function App() {
   // Persistent session restored via HttpOnly refresh cookie + short-lived in-memory access token
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [sessionDegraded, setSessionDegraded] = useState<boolean>(false);
   const [bootNetworkError, setBootNetworkError] = useState<boolean>(false);
   const [bootConn, setBootConn] = useState<ConnectionSnapshot>({
     status: 'connected',
@@ -175,12 +177,27 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
+  const sessionDegradedRef = useRef<boolean>(false);
+  const searchQueryRef = useRef<string>('');
+  const activeConversationIdRef = useRef<string | null>(null);
   const pendingSendIdsRef = useRef<Map<string, { clientConversationId: string; clientMessageId: string }>>(new Map());
   const activeUploadsRef = useRef<Map<string, XMLHttpRequest>>(new Map());
   const retryFilesRef = useRef<Map<string, File>>(new Map());
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const bootReconnRef = useRef<ReconnectionManager | null>(null);
   const bgReconnRef = useRef<ReconnectionManager | null>(null);
+
+  useEffect(() => {
+    sessionDegradedRef.current = sessionDegraded;
+  }, [sessionDegraded]);
+
+  useEffect(() => {
+    searchQueryRef.current = searchQuery;
+  }, [searchQuery]);
+
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+  }, [activeConversationId]);
 
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [createInitialPrompt, setCreateInitialPrompt] = useState('');
@@ -351,6 +368,8 @@ export default function App() {
   const clearAuthState = useCallback(() => {
     const prevUserId = activeUserIdRef.current;
     activeUserIdRef.current = null;
+    sessionDegradedRef.current = false;
+    setSessionDegraded(false);
     resetWorkspaceState(prevUserId);
     setAuthUser(null);
   }, [resetWorkspaceState]);
@@ -360,7 +379,7 @@ export default function App() {
     reason?: ConnectionFailureReason;
   }> => {
     const cachedUser = getOfflineCachedUser();
-    if (cachedUser && !authUser) {
+    if (cachedUser && !activeUserIdRef.current) {
       applyAuthenticatedUser(cachedUser);
       setAuthChecking(false);
     }
@@ -369,18 +388,17 @@ export default function App() {
       const result = await restoreSessionOnBoot();
       if (result.status === 'authenticated') {
         applyAuthenticatedUser(result.session.user);
+        setSessionDegraded(Boolean(result.degraded));
         return { ok: true };
       }
       if (result.status === 'unauthenticated') {
-        if (!cachedUser) {
-          clearAuthState();
-        } else {
-          applyAuthenticatedUser(cachedUser);
-        }
+        setSessionDegraded(false);
+        clearAuthState();
         return { ok: true };
       }
       if (cachedUser) {
         applyAuthenticatedUser(cachedUser);
+        setSessionDegraded(true);
         return { ok: true };
       }
       setBootFailureReason(result.reason ?? 'network_error');
@@ -389,10 +407,10 @@ export default function App() {
     } finally {
       setAuthChecking(false);
     }
-  }, [applyAuthenticatedUser, clearAuthState, authUser]);
+  }, [applyAuthenticatedUser, clearAuthState]);
 
   useEffect(() => {
-    attemptBootRestore();
+    void attemptBootRestore();
   }, [attemptBootRestore]);
 
   useEffect(() => {
@@ -521,18 +539,18 @@ export default function App() {
     }
   }, [authUser, activeConversationId, isTemporaryChat]);
 
-  const loadSettingsAndCapabilities = useCallback(async () => {
+  const loadSettingsAndCapabilities = useCallback(async (): Promise<boolean> => {
     const targetUserId = authUser?.id;
-    if (!targetUserId) return;
+    if (!targetUserId) return true;
     try {
       const [sRes, pRes] = await Promise.all([
         apiFetch('/api/settings', { timeoutMs: 8000 }),
         apiFetch('/api/providers', { timeoutMs: 8000 }),
       ]);
-      if (activeUserIdRef.current !== targetUserId) return;
+      if (activeUserIdRef.current !== targetUserId) return true;
       if (sRes.ok) {
         const s = (await sRes.json()) as NovaSettings;
-        if (activeUserIdRef.current !== targetUserId) return;
+        if (activeUserIdRef.current !== targetUserId) return true;
         setSettings(s);
         setOfflineWorkspaceCache(targetUserId, { settings: s });
       }
@@ -542,7 +560,7 @@ export default function App() {
           voiceLiveAvailable?: boolean;
           voiceLiveWebSocket?: boolean;
         };
-        if (activeUserIdRef.current !== targetUserId) return;
+        if (activeUserIdRef.current !== targetUserId) return true;
         if (pData.imageGeneration) {
           setImageCap({ available: Boolean(pData.imageGeneration.available) });
         }
@@ -553,89 +571,116 @@ export default function App() {
           setVoiceLiveWebSocket(pData.voiceLiveWebSocket);
         }
       }
+      if (sRes.status >= 500 || pRes.status >= 500) {
+        bgReconnRef.current?.start('Reconnecting to sync settings…');
+        return false;
+      }
+      return true;
     } catch {
       bgReconnRef.current?.start('Reconnecting to sync settings…');
+      return false;
     }
   }, [authUser]);
 
   const loadConversations = useCallback(
-    async (q?: string) => {
+    async (q?: string): Promise<boolean> => {
       const targetUserId = authUser?.id;
-      if (!targetUserId) return;
+      if (!targetUserId) return true;
       try {
         const url = q ? `/api/conversations?q=${encodeURIComponent(q)}` : '/api/conversations';
         const res = await apiFetch(url, { timeoutMs: 8000 });
-        if (activeUserIdRef.current !== targetUserId) return;
+        if (activeUserIdRef.current !== targetUserId) return true;
         if (res.ok) {
           const list = (await res.json()) as ConversationItem[];
-          if (activeUserIdRef.current !== targetUserId) return;
+          if (activeUserIdRef.current !== targetUserId) return true;
           setConversations(list);
           if (!q) {
             setOfflineWorkspaceCache(targetUserId, { conversations: list });
           }
+          return true;
         }
+        if (res.status >= 500) {
+          bgReconnRef.current?.start('Connection interrupted. Syncing conversations…');
+          return false;
+        }
+        return true;
       } catch {
         bgReconnRef.current?.start('Connection interrupted. Syncing conversations…');
+        return false;
       }
     },
     [authUser]
   );
 
-  const loadProjects = useCallback(async () => {
+  const loadProjects = useCallback(async (): Promise<boolean> => {
     const targetUserId = authUser?.id;
-    if (!targetUserId) return;
+    if (!targetUserId) return true;
     try {
       const res = await apiFetch('/api/projects', { timeoutMs: 8000 });
-      if (activeUserIdRef.current !== targetUserId) return;
+      if (activeUserIdRef.current !== targetUserId) return true;
       if (res.ok) {
         const list = (await res.json()) as ProjectItem[];
-        if (activeUserIdRef.current !== targetUserId) return;
+        if (activeUserIdRef.current !== targetUserId) return true;
         setProjects(list);
         setOfflineWorkspaceCache(targetUserId, { projects: list });
+        return true;
       }
+      if (res.status >= 500) {
+        bgReconnRef.current?.start('Connection interrupted. Syncing projects…');
+        return false;
+      }
+      return true;
     } catch {
-      // Ignore
+      bgReconnRef.current?.start('Connection interrupted. Syncing projects…');
+      return false;
     }
   }, [authUser]);
 
-  const loadMemories = useCallback(async () => {
+  const loadMemories = useCallback(async (): Promise<boolean> => {
     const targetUserId = authUser?.id;
-    if (!targetUserId) return;
+    if (!targetUserId) return true;
     try {
       const res = await apiFetch('/api/memories', { timeoutMs: 8000 });
-      if (activeUserIdRef.current !== targetUserId) return;
+      if (activeUserIdRef.current !== targetUserId) return true;
       if (res.ok) {
         const list = (await res.json()) as MemoryItem[];
-        if (activeUserIdRef.current !== targetUserId) return;
+        if (activeUserIdRef.current !== targetUserId) return true;
         setMemories(list);
         setOfflineWorkspaceCache(targetUserId, { memories: list });
+        return true;
       }
+      if (res.status >= 500) {
+        bgReconnRef.current?.start('Connection interrupted. Syncing memory…');
+        return false;
+      }
+      return true;
     } catch {
-      // Ignore
+      bgReconnRef.current?.start('Connection interrupted. Syncing memory…');
+      return false;
     }
   }, [authUser]);
 
   const loadConversationMessages = useCallback(
-    async (convId: string) => {
+    async (convId: string): Promise<boolean> => {
       const targetUserId = authUser?.id;
-      if (!targetUserId) return;
+      if (!targetUserId) return true;
       try {
         const res = await apiFetch(`/api/conversations/${convId}`, { timeoutMs: 8000 });
-        if (activeUserIdRef.current !== targetUserId) return;
+        if (activeUserIdRef.current !== targetUserId) return true;
         if (res.status === 404) {
           setActiveConversationId(null);
           setMessages([]);
-          return;
+          return true;
         }
         if (!res.ok) {
           bgReconnRef.current?.start('Unable to sync conversation. Retrying…');
-          return;
+          return false;
         }
         const data = (await res.json()) as {
           conversation: ConversationItem;
           messages: MessageItem[];
         };
-        if (activeUserIdRef.current !== targetUserId) return;
+        if (activeUserIdRef.current !== targetUserId) return true;
         setMessages((prev) => {
           const optimistic = prev.filter(
             (m) =>
@@ -645,8 +690,10 @@ export default function App() {
           return optimistic.length > 0 ? [...data.messages, ...optimistic] : data.messages;
         });
         setActiveProjectId(data.conversation.projectId);
+        return true;
       } catch {
         bgReconnRef.current?.start('Connection interrupted. Waiting to resync…');
+        return false;
       }
     },
     [authUser]
@@ -664,16 +711,34 @@ export default function App() {
       onAttempt: async () => {
         const healthy = await probeServerHealth(5000);
         if (!healthy) return false;
+
+        if (!getInMemoryAccessToken() || sessionDegradedRef.current) {
+          const restored = await restoreSessionOnBoot();
+          if (restored.status === 'unauthenticated') {
+            setSessionDegraded(false);
+            clearAuthState();
+            return true;
+          }
+          if (restored.status !== 'authenticated' || restored.degraded) {
+            return false;
+          }
+          applyAuthenticatedUser(restored.session.user);
+          setSessionDegraded(false);
+        }
+
         const token = await ensureFreshAccessToken();
+        if (!activeUserIdRef.current) return true;
         if (!token) return false;
-        await Promise.all([
+
+        const currentConvId = activeConversationIdRef.current;
+        const results = await Promise.all([
           loadSettingsAndCapabilities(),
-          loadConversations(searchQuery),
+          loadConversations(searchQueryRef.current),
           loadProjects(),
           loadMemories(),
-          activeConversationId ? loadConversationMessages(activeConversationId) : Promise.resolve(),
+          currentConvId ? loadConversationMessages(currentConvId) : Promise.resolve(true),
         ]);
-        return true;
+        return results.every(Boolean);
       },
       onStateChange: setBgConn,
       backoff: { baseMs: 1000, maxMs: 25_000, factor: 2, jitterRatio: 0.25 },
@@ -683,10 +748,17 @@ export default function App() {
 
     if (!isOnline) {
       manager.start('Offline — viewing cached history');
+    } else if (sessionDegradedRef.current) {
+      manager.start('Restoring session…');
     }
 
     const onWake = () => {
       if (document.visibilityState === 'visible') {
+        if (sessionDegradedRef.current || !getInMemoryAccessToken()) {
+          manager.start('Restoring session…');
+          manager.retryNow();
+          return;
+        }
         ensureFreshAccessToken().catch(() => {
           manager.start('Refreshing session…');
         });
@@ -715,14 +787,20 @@ export default function App() {
   }, [
     authUser,
     isOnline,
-    searchQuery,
-    activeConversationId,
+    clearAuthState,
+    applyAuthenticatedUser,
     loadSettingsAndCapabilities,
     loadConversations,
     loadProjects,
     loadMemories,
     loadConversationMessages,
   ]);
+
+  useEffect(() => {
+    if (authUser && sessionDegraded) {
+      bgReconnRef.current?.start('Restoring session…');
+    }
+  }, [authUser, sessionDegraded]);
 
   useEffect(() => {
     if (!authUser) return;
@@ -828,7 +906,9 @@ export default function App() {
             if (result.aborted) return;
           } else if (refreshed.fatal) {
             clearAuthState();
-            throw new Error('Session expired. Please sign in again.');
+            throw new Error('Session has been logged out. Please sign in again.');
+          } else {
+            throw new Error('Connection temporarily unavailable. Please retry upload.');
           }
         }
 
@@ -1334,6 +1414,7 @@ export default function App() {
     return (
       <AuthView
         onAuthenticated={({ user, token, expiresAt }) => {
+          setSessionDegraded(false);
           setActiveSession({ user, token, expiresAt });
           applyAuthenticatedUser(user);
         }}
@@ -1648,11 +1729,19 @@ export default function App() {
               onUpdateSettings={async (patch) => {
                 const next = { ...settings, ...patch };
                 setSettings(next);
-                await apiFetch('/api/settings', {
-                  method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(patch),
-                });
+                setOfflineWorkspaceCache(authUser.id, { settings: next });
+                try {
+                  const res = await apiFetch('/api/settings', {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(patch),
+                  });
+                  if (res.status >= 500) {
+                    bgReconnRef.current?.start('Reconnecting to sync settings…');
+                  }
+                } catch {
+                  bgReconnRef.current?.start('Reconnecting to sync settings…');
+                }
               }}
               onClearAllConversations={async () => {
                 await apiFetch('/api/conversations', { method: 'DELETE' });

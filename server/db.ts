@@ -2,7 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { loadStoreFromMongo, persistStoreToMongo, getMongoDb } from './mongoAtlas.ts';
+import {
+  deleteMongoUserCascade,
+  fetchMongoSessionAndUser,
+  fetchMongoUserByEmail,
+  getMongoDb,
+  loadStoreFromMongo,
+  persistStoreToMongo,
+  upsertMongoAuthBundle,
+} from './mongoAtlas.ts';
 
 function resolveWritableDataDir(): string {
   const candidates = [
@@ -303,31 +311,115 @@ function persistJsonDb(data: NovaJsonSchema): void {
 
 const store: NovaJsonSchema = loadJsonDb();
 
-// Synchronize from MongoDB Atlas on startup if MONGODB_URI is provided
-if (process.env.MONGODB_URI?.trim()) {
-  loadStoreFromMongo()
-    .then((mongoData) => {
-      if (mongoData && (mongoData.users?.length > 0 || mongoData.conversations?.length > 0)) {
+let mongoHydrated = !process.env.MONGODB_URI?.trim();
+let mongoDirty = false;
+let hydratePromise: Promise<{ ready: boolean; mongoConfigured: boolean }> | null = null;
+let lastMongoSyncPromise: Promise<boolean> = Promise.resolve(true);
+
+function normalizeUserRecord(u: UserRecord): UserRecord {
+  const created = typeof u.createdAt === 'number' ? u.createdAt : Date.now();
+  return {
+    ...u,
+    email: u.email.trim().toLowerCase(),
+    rememberMe: typeof u.rememberMe === 'boolean' ? u.rememberMe : true,
+    lastLoginAt: typeof u.lastLoginAt === 'number' ? u.lastLoginAt : created,
+    createdAt: created,
+    updatedAt: typeof u.updatedAt === 'number' ? u.updatedAt : created,
+  };
+}
+
+function normalizeSessionRecord(s: SessionRecord): SessionRecord {
+  return {
+    ...s,
+    id: s.id || crypto.randomUUID(),
+    rememberMe: typeof s.rememberMe === 'boolean' ? s.rememberMe : true,
+    neverExpires: s.neverExpires !== false,
+    retiredHashes: Array.isArray(s.retiredHashes) ? s.retiredHashes : [],
+    revokedAt: s.revokedAt ?? null,
+  };
+}
+
+export function isMongoConfigured(): boolean {
+  return Boolean(process.env.MONGODB_URI?.trim());
+}
+
+export function isStoreHydrated(): boolean {
+  return mongoHydrated;
+}
+
+export async function ensureStoreReady(): Promise<{ ready: boolean; mongoConfigured: boolean }> {
+  if (!isMongoConfigured()) {
+    mongoHydrated = true;
+    return { ready: true, mongoConfigured: false };
+  }
+
+  if (mongoHydrated) {
+    if (mongoDirty) {
+      void flushMongoPersistence();
+    }
+    return { ready: true, mongoConfigured: true };
+  }
+
+  if (hydratePromise) {
+    return hydratePromise;
+  }
+
+  hydratePromise = (async () => {
+    try {
+      const mongoData = await loadStoreFromMongo();
+      if (!mongoData) {
+        return { ready: false, mongoConfigured: true };
+      }
+
+      const hasMongoContent =
+        Boolean(mongoData.signingSecret) ||
+        (mongoData.users?.length ?? 0) > 0 ||
+        (mongoData.sessions?.length ?? 0) > 0 ||
+        (mongoData.conversations?.length ?? 0) > 0;
+
+      if (hasMongoContent) {
         if (mongoData.signingSecret) store.signingSecret = mongoData.signingSecret;
-        if (mongoData.users?.length) store.users = mongoData.users;
-        if (mongoData.sessions?.length) store.sessions = mongoData.sessions;
-        if (mongoData.projects?.length) store.projects = mongoData.projects;
-        if (mongoData.conversations?.length) store.conversations = mongoData.conversations;
-        if (mongoData.messages?.length) store.messages = mongoData.messages;
-        if (mongoData.memories?.length) store.memories = mongoData.memories;
-        if (mongoData.attachments?.length) store.attachments = mongoData.attachments;
+        if (Array.isArray(mongoData.users)) {
+          store.users = mongoData.users.map(normalizeUserRecord);
+        }
+        if (Array.isArray(mongoData.sessions)) {
+          store.sessions = mongoData.sessions.map(normalizeSessionRecord);
+        }
+        if (Array.isArray(mongoData.projects)) store.projects = mongoData.projects;
+        if (Array.isArray(mongoData.conversations)) store.conversations = mongoData.conversations;
+        if (Array.isArray(mongoData.messages)) store.messages = mongoData.messages;
+        if (Array.isArray(mongoData.memories)) store.memories = mongoData.memories;
+        if (Array.isArray(mongoData.attachments)) store.attachments = mongoData.attachments;
         if (Object.keys(mongoData.settingsByUser || {}).length) {
           store.settingsByUser = { ...store.settingsByUser, ...mongoData.settingsByUser };
         }
+        if (!store.signingSecret || store.signingSecret.length < 32) {
+          store.signingSecret = crypto.randomBytes(32).toString('hex');
+          await upsertMongoAuthBundle({ signingSecret: store.signingSecret });
+        }
         rebuildIndexes();
+        persistJsonDb(store);
       } else {
-        // If MongoDB is empty, seed it with initial local store data
-        void persistStoreToMongo(store);
+        if (!store.signingSecret || store.signingSecret.length < 32) {
+          store.signingSecret = crypto.randomBytes(32).toString('hex');
+        }
+        rebuildIndexes();
+        persistJsonDb(store);
+        await persistStoreToMongo(store);
       }
-    })
-    .catch((err) => {
-      console.error('Initial MongoDB load skipped or failed:', err);
-    });
+
+      mongoHydrated = true;
+      mongoDirty = false;
+      return { ready: true, mongoConfigured: true };
+    } catch (err) {
+      console.error('MongoDB cold-start hydration failed:', err);
+      return { ready: false, mongoConfigured: true };
+    } finally {
+      hydratePromise = null;
+    }
+  })();
+
+  return hydratePromise;
 }
 
 // Explicit per-userId and ID indexes for O(1) lookup and strict tenant isolation
@@ -380,14 +472,124 @@ function rebuildIndexes(): void {
 
 rebuildIndexes();
 
+function upsertInMemoryUser(user: UserRecord): void {
+  const normalized = normalizeUserRecord(user);
+  const idx = store.users.findIndex((u) => u.id === normalized.id);
+  if (idx === -1) {
+    store.users.push(normalized);
+  } else {
+    store.users[idx] = normalized;
+  }
+}
+
+function upsertInMemorySession(session: SessionRecord): void {
+  const normalized = normalizeSessionRecord(session);
+  const idx = store.sessions.findIndex((s) => s.id === normalized.id);
+  if (idx === -1) {
+    store.sessions.push(normalized);
+  } else {
+    store.sessions[idx] = normalized;
+  }
+}
+
 function saveStore(): void {
   rebuildIndexes();
   persistJsonDb(store);
-  if (process.env.MONGODB_URI?.trim()) {
-    persistStoreToMongo(store).catch((err) => {
-      console.error('Background MongoDB persistence failed:', err);
-    });
+  if (isMongoConfigured() && mongoHydrated) {
+    lastMongoSyncPromise = persistStoreToMongo(store)
+      .then((ok) => {
+        if (!ok) mongoDirty = true;
+        else mongoDirty = false;
+        return ok;
+      })
+      .catch((err) => {
+        mongoDirty = true;
+        console.error('Background MongoDB persistence failed:', err);
+        return false;
+      });
+  } else if (isMongoConfigured()) {
+    mongoDirty = true;
   }
+}
+
+export async function flushMongoPersistence(): Promise<boolean> {
+  if (!isMongoConfigured()) return true;
+  try {
+    await lastMongoSyncPromise;
+    if (mongoDirty && mongoHydrated) {
+      const ok = await persistStoreToMongo(store);
+      mongoDirty = !ok;
+      return ok;
+    }
+    return !mongoDirty;
+  } catch {
+    mongoDirty = true;
+    return false;
+  }
+}
+
+export async function syncSessionFromMongo(
+  sessionId: string
+): Promise<'ok' | 'db_unavailable'> {
+  if (!isMongoConfigured()) return 'ok';
+  const res = await fetchMongoSessionAndUser(sessionId);
+  if (res === null) {
+    return 'db_unavailable';
+  }
+  let changed = false;
+  if (res.session) {
+    upsertInMemorySession(res.session as SessionRecord);
+    changed = true;
+  }
+  if (res.user) {
+    upsertInMemoryUser(res.user as UserRecord);
+    changed = true;
+  }
+  if (changed) {
+    rebuildIndexes();
+    persistJsonDb(store);
+  }
+  return 'ok';
+}
+
+export async function syncUserByEmailFromMongo(
+  email: string
+): Promise<'ok' | 'db_unavailable'> {
+  if (!isMongoConfigured()) return 'ok';
+  const res = await fetchMongoUserByEmail(email);
+  if (res === null) {
+    return 'db_unavailable';
+  }
+  if (res.found && res.user) {
+    upsertInMemoryUser(res.user as UserRecord);
+    rebuildIndexes();
+    persistJsonDb(store);
+  }
+  return 'ok';
+}
+
+export async function persistAuthBundleToMongo(opts: {
+  userId?: string;
+  sessionId?: string;
+  includeSettings?: boolean;
+}): Promise<boolean> {
+  if (!isMongoConfigured()) return true;
+  const user = opts.userId ? usersByIdIdx.get(opts.userId) : undefined;
+  const session = opts.sessionId ? sessionsByIdIdx.get(opts.sessionId) : undefined;
+  const settings =
+    opts.includeSettings && opts.userId && store.settingsByUser[opts.userId]
+      ? { userId: opts.userId, value: store.settingsByUser[opts.userId] }
+      : undefined;
+  const ok = await upsertMongoAuthBundle({
+    signingSecret: store.signingSecret,
+    user,
+    session,
+    settings,
+  });
+  if (!ok) {
+    mongoDirty = true;
+  }
+  return ok;
 }
 
 export function getOrCreateSigningSecret(): string {
@@ -538,6 +740,9 @@ export function deleteUserAccount(userId: string): boolean {
   store.attachments = store.attachments.filter((a) => a.userId !== userId);
   delete store.settingsByUser[userId];
   saveStore();
+  if (isMongoConfigured()) {
+    void deleteMongoUserCascade(userId);
+  }
   return true;
 }
 
@@ -634,8 +839,14 @@ export function touchSessionExpiry(sessionId: string, ttlMs: number): SessionRec
   const idx = store.sessions.findIndex((s) => s.id === sessionId);
   if (idx === -1) return null;
   const now = Date.now();
+  const existing = store.sessions[idx];
+  // Avoid hammering disk & MongoDB on rapid reads if touched within the last 5 minutes
+  if (existing.lastUsedAt && now - existing.lastUsedAt < 5 * 60 * 1000 && existing.neverExpires) {
+    return existing;
+  }
   const updated: SessionRecord = {
-    ...store.sessions[idx],
+    ...existing,
+    neverExpires: true,
     lastUsedAt: now,
     expiresAt: now + ttlMs,
   };

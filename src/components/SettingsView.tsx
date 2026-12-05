@@ -164,7 +164,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }
         setAccountFeedback('Saved');
         window.setTimeout(() => setAccountFeedback(null), 2000);
+      } else {
+        setAccountFeedback('Retry');
+        window.setTimeout(() => setAccountFeedback(null), 3000);
       }
+    } catch {
+      setAccountFeedback('Retry');
+      window.setTimeout(() => setAccountFeedback(null), 3000);
     } finally {
       setSavingAccount(false);
     }
@@ -197,7 +203,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const res = await apiFetch('/api/auth/me', { method: 'DELETE' });
       if (res.ok) {
         onAccountDeleted();
+      } else {
+        setConfirmDeleteAccount(false);
       }
+    } catch {
+      setConfirmDeleteAccount(false);
     } finally {
       setDeletingAccount(false);
     }

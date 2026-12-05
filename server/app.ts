@@ -8,6 +8,7 @@ import {
   REFRESH_TOKEN_TTL_MS,
   authenticateUserAccount,
   clearRefreshCookie,
+  ensureRequestSessionSynced,
   extractBearerToken,
   refreshSessionFromBearer,
   refreshSessionFromCookie,
@@ -38,6 +39,8 @@ import {
   deleteMessagesFrom,
   deleteProject,
   deleteUserAccount,
+  ensureStoreReady,
+  flushMongoPersistence,
   getAttachment,
   getConversation,
   getDatabaseHealth,
@@ -49,6 +52,8 @@ import {
   listMemories,
   listMessages,
   listProjects,
+  persistAuthBundleToMongo,
+  syncUserByEmailFromMongo,
   touchSessionExpiry,
   updateConversation,
   updateMemory,
@@ -116,41 +121,94 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
+// Ensure store & MongoDB Atlas hydration is complete before serving any API route
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health') {
+    next();
+    return;
+  }
+  const readiness = await ensureStoreReady();
+  if (!readiness.ready) {
+    res.status(503).json({
+      error: 'Database temporarily unavailable. Retrying shortly.',
+      code: 'DATABASE_UNAVAILABLE',
+    });
+    return;
+  }
+  next();
+});
+
 // Auth endpoints (persistent HttpOnly refresh cookie + short-lived access token)
-app.post('/api/auth/signup', (req, res) => {
+app.post('/api/auth/signup', async (req, res) => {
   const { name, email, password, rememberMe } = req.body ?? {};
   try {
-    const result = registerUserAccount(req, res, {
+    const syncStatus = await syncUserByEmailFromMongo(String(email ?? ''));
+    if (syncStatus === 'db_unavailable') {
+      res.status(503).json({
+        error: 'Database temporarily unavailable. Please try again in a moment.',
+        code: 'DATABASE_UNAVAILABLE',
+      });
+      return;
+    }
+    const result = await registerUserAccount(req, res, {
       name: String(name ?? ''),
       email: String(email ?? ''),
       password: String(password ?? ''),
       rememberMe: typeof rememberMe === 'boolean' ? rememberMe : true,
     });
-    res.status(201).json(result);
+    res.status(201).json({
+      user: result.user,
+      token: result.token,
+      expiresAt: result.expiresAt,
+    });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Sign up failed.' });
   }
 });
 
-app.post('/api/auth/signin', (req, res) => {
+app.post('/api/auth/signin', async (req, res) => {
   const { email, password, rememberMe } = req.body ?? {};
   try {
-    const result = authenticateUserAccount(req, res, {
+    const syncStatus = await syncUserByEmailFromMongo(String(email ?? ''));
+    if (syncStatus === 'db_unavailable') {
+      res.status(503).json({
+        error: 'Database temporarily unavailable. Please try again in a moment.',
+        code: 'DATABASE_UNAVAILABLE',
+      });
+      return;
+    }
+    const result = await authenticateUserAccount(req, res, {
       email: String(email ?? ''),
       password: String(password ?? ''),
       rememberMe: typeof rememberMe === 'boolean' ? rememberMe : undefined,
     });
-    res.json(result);
+    res.json({
+      user: result.user,
+      token: result.token,
+      expiresAt: result.expiresAt,
+    });
   } catch (err) {
     res.status(401).json({ error: err instanceof Error ? err.message : 'Invalid credentials.' });
   }
 });
 
-app.get('/api/auth/session', (req, res) => {
+app.get('/api/auth/session', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const syncStatus = await ensureRequestSessionSynced(req);
+  if (syncStatus === 'db_unavailable') {
+    res.status(503).json({
+      error: 'Database temporarily unavailable. Retrying shortly.',
+      code: 'DATABASE_UNAVAILABLE',
+    });
+    return;
+  }
+
   const bearer = verifyAccessTokenWithSession(extractBearerToken(req));
   if (bearer) {
-    touchSessionExpiry(bearer.session.id, REFRESH_TOKEN_TTL_MS);
+    const touched = touchSessionExpiry(bearer.session.id, REFRESH_TOKEN_TTL_MS);
+    if (touched && touched !== bearer.session) {
+      void persistAuthBundleToMongo({ sessionId: bearer.session.id });
+    }
     const nextAccess = signAccessToken(bearer.user.id, bearer.session.id);
     res.json({
       authenticated: true,
@@ -164,6 +222,9 @@ app.get('/api/auth/session', (req, res) => {
   // Restore session cleanly from persistent HttpOnly refresh cookie without destructive rotation race on startup
   const restored = refreshSessionFromCookie(req, res, { rotate: false });
   if (restored.ok) {
+    if (restored.mutated) {
+      await persistAuthBundleToMongo({ sessionId: restored.sessionId });
+    }
     res.json({
       authenticated: true,
       user: restored.user,
@@ -176,13 +237,26 @@ app.get('/api/auth/session', (req, res) => {
   res.json({ authenticated: false, code: restored.code });
 });
 
-app.post('/api/auth/refresh', (req, res) => {
+app.post('/api/auth/refresh', async (req, res) => {
   if (!verifyCookieCsrf(req)) {
     res.status(403).json({ error: 'Invalid request origin.', code: 'CSRF_REJECTED' });
     return;
   }
+
+  const syncStatus = await ensureRequestSessionSynced(req, { forceSync: true });
+  if (syncStatus === 'db_unavailable') {
+    res.status(503).json({
+      error: 'Database temporarily unavailable. Retrying shortly.',
+      code: 'DATABASE_UNAVAILABLE',
+    });
+    return;
+  }
+
   const refreshed = refreshSessionFromCookie(req, res, { rotate: true });
   if (refreshed.ok) {
+    if (refreshed.mutated) {
+      await persistAuthBundleToMongo({ sessionId: refreshed.sessionId });
+    }
     res.json({
       user: refreshed.user,
       token: refreshed.token,
@@ -192,12 +266,22 @@ app.post('/api/auth/refresh', (req, res) => {
   }
 
   if (refreshed.code === 'NO_COOKIE') {
-    const bearerRefreshed = refreshSessionFromBearer(req);
-    if (bearerRefreshed && bearerRefreshed.ok) {
-      res.json({
-        user: bearerRefreshed.user,
-        token: bearerRefreshed.token,
-        expiresAt: bearerRefreshed.expiresAt,
+    const bearerRefreshed = refreshSessionFromBearer(req, res);
+    if (bearerRefreshed) {
+      if (bearerRefreshed.ok) {
+        if (bearerRefreshed.mutated) {
+          await persistAuthBundleToMongo({ sessionId: bearerRefreshed.sessionId });
+        }
+        res.json({
+          user: bearerRefreshed.user,
+          token: bearerRefreshed.token,
+          expiresAt: bearerRefreshed.expiresAt,
+        });
+        return;
+      }
+      res.status(401).json({
+        error: 'Session has been logged out.',
+        code: bearerRefreshed.code,
       });
       return;
     }
@@ -209,15 +293,16 @@ app.post('/api/auth/refresh', (req, res) => {
   });
 });
 
-app.post('/api/auth/signout', (req, res) => {
+app.post('/api/auth/signout', async (req, res) => {
   if (!verifyCookieCsrf(req)) {
     res.status(403).json({ error: 'Invalid request origin.', code: 'CSRF_REJECTED' });
     return;
   }
+  await ensureRequestSessionSynced(req);
   const bearer = verifyAccessTokenWithSession(extractBearerToken(req));
   const cookieAuth = verifyRefreshCookieReadOnly(req);
   const sessionId = bearer?.session.id || cookieAuth?.session.id;
-  signOutSessionFromRequest(req, res, sessionId);
+  await signOutSessionFromRequest(req, res, sessionId);
   res.json({ ok: true });
 });
 
@@ -225,7 +310,7 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: req.user });
 });
 
-app.patch('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+app.patch('/api/auth/me', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { name, rememberMe } = req.body ?? {};
   if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
     res.status(400).json({ error: 'Name must be a non-empty string.' });
@@ -243,10 +328,11 @@ app.patch('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
     res.status(404).json({ error: 'Account not found.' });
     return;
   }
+  await persistAuthBundleToMongo({ userId: updated.id });
   res.json({ user: toPublicUser(updated) });
 });
 
-app.delete('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+app.delete('/api/auth/me', requireAuth, async (req: AuthenticatedRequest, res) => {
   if (!verifyCookieCsrf(req)) {
     res.status(403).json({ error: 'Invalid request origin.', code: 'CSRF_REJECTED' });
     return;
@@ -257,6 +343,7 @@ app.delete('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
     res.status(404).json({ error: 'Account not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json({ ok: true });
 });
 
@@ -265,8 +352,9 @@ app.get('/api/settings', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(getSettings(req.user!.id));
 });
 
-app.patch('/api/settings', requireAuth, (req: AuthenticatedRequest, res) => {
+app.patch('/api/settings', requireAuth, async (req: AuthenticatedRequest, res) => {
   const updated = updateSettings(req.user!.id, req.body ?? {});
+  await flushMongoPersistence();
   res.json(updated);
 });
 
@@ -302,18 +390,24 @@ app.get('/api/projects', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(listProjects(req.user!.id));
 });
 
-app.post('/api/projects', requireAuth, (req: AuthenticatedRequest, res) => {
+app.post('/api/projects', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { name, description, techStack, architectureNotes, constraints } = req.body ?? {};
   if (!name || typeof name !== 'string' || !name.trim()) {
     res.status(400).json({ error: 'Project name is required.' });
     return;
   }
-  res.status(201).json(
-    createProject(req.user!.id, { name, description, techStack, architectureNotes, constraints })
-  );
+  const created = createProject(req.user!.id, {
+    name,
+    description,
+    techStack,
+    architectureNotes,
+    constraints,
+  });
+  await flushMongoPersistence();
+  res.status(201).json(created);
 });
 
-app.patch('/api/projects/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.patch('/api/projects/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { name, description, techStack, architectureNotes, constraints } = req.body ?? {};
   const updated = updateProject(req.params.id, req.user!.id, {
     name: typeof name === 'string' ? name : undefined,
@@ -326,15 +420,17 @@ app.patch('/api/projects/:id', requireAuth, (req: AuthenticatedRequest, res) => 
     res.status(404).json({ error: 'Project not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json(updated);
 });
 
-app.delete('/api/projects/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.delete('/api/projects/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const ok = deleteProject(req.params.id, req.user!.id);
   if (!ok) {
     res.status(404).json({ error: 'Project not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json({ ok: true });
 });
 
@@ -344,7 +440,7 @@ app.get('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(listConversations(req.user!.id, search));
 });
 
-app.post('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
+app.post('/api/conversations', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
   const { title, projectId, modelPreference } = req.body ?? {};
   const safeProjectId =
@@ -356,6 +452,7 @@ app.post('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => 
     projectId: safeProjectId,
     modelPreference: typeof modelPreference === 'string' ? modelPreference : undefined,
   });
+  await flushMongoPersistence();
   res.status(201).json(conv);
 });
 
@@ -400,7 +497,7 @@ app.get('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) 
   res.json({ conversation: conv, messages });
 });
 
-app.patch('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.patch('/api/conversations/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
   const { title, projectId, modelPreference } = req.body ?? {};
   const safeProjectId =
@@ -420,20 +517,23 @@ app.patch('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res
     res.status(404).json({ error: 'Conversation not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json(updated);
 });
 
-app.delete('/api/conversations/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.delete('/api/conversations/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const ok = deleteConversation(req.params.id, req.user!.id);
   if (!ok) {
     res.status(404).json({ error: 'Conversation not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json({ ok: true });
 });
 
-app.delete('/api/conversations', requireAuth, (req: AuthenticatedRequest, res) => {
+app.delete('/api/conversations', requireAuth, async (req: AuthenticatedRequest, res) => {
   clearAllConversations(req.user!.id);
+  await flushMongoPersistence();
   res.json({ ok: true });
 });
 
@@ -474,10 +574,11 @@ app.post('/api/memories', requireAuth, async (req: AuthenticatedRequest, res) =>
     content,
     embedding,
   });
+  await flushMongoPersistence();
   res.status(201).json(created);
 });
 
-app.patch('/api/memories/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.patch('/api/memories/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
   const { category, content, projectId } = req.body ?? {};
   const validCat = ['preference', 'personal', 'project', 'decision', 'fact'].includes(category)
@@ -500,21 +601,24 @@ app.patch('/api/memories/:id', requireAuth, (req: AuthenticatedRequest, res) => 
     res.status(404).json({ error: 'Memory not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json(updated);
 });
 
-app.delete('/api/memories/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.delete('/api/memories/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const ok = deleteMemory(req.params.id, req.user!.id);
   if (!ok) {
     res.status(404).json({ error: 'Memory not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json({ ok: true });
 });
 
-app.delete('/api/memories', requireAuth, (req: AuthenticatedRequest, res) => {
+app.delete('/api/memories', requireAuth, async (req: AuthenticatedRequest, res) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
   clearMemories(req.user!.id, projectId);
+  await flushMongoPersistence();
   res.json({ ok: true });
 });
 
@@ -563,6 +667,7 @@ app.post('/api/files/upload', requireAuth, upload.array('files', 12), async (req
         createdAt: rec.createdAt,
       });
     }
+    await flushMongoPersistence();
     res.status(201).json({ files: processed });
   } catch (err) {
     for (const file of uploadedFiles) {
@@ -575,7 +680,8 @@ app.post('/api/files/upload', requireAuth, upload.array('files', 12), async (req
   }
 });
 
-app.get('/api/files/:id', (req, res) => {
+app.get('/api/files/:id', async (req, res) => {
+  await ensureRequestSessionSynced(req);
   // Verify caller presents authentication credentials before checking record existence
   const bearerUser = verifyBearerToken(extractBearerToken(req));
   const cookieAuth = verifyRefreshCookieReadOnly(req);
@@ -622,12 +728,13 @@ app.get('/api/files/:id', (req, res) => {
   res.sendFile(resolved);
 });
 
-app.delete('/api/files/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.delete('/api/files/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const ok = deleteAttachment(req.params.id, req.user!.id);
   if (!ok) {
     res.status(404).json({ error: 'File not found.' });
     return;
   }
+  await flushMongoPersistence();
   res.json({ ok: true });
 });
 
@@ -1184,6 +1291,10 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
         conversation.id,
         conversation.projectId
       ).catch(() => undefined);
+    }
+
+    if (!isTemp) {
+      await flushMongoPersistence();
     }
 
     sendEvent({

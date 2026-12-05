@@ -1,8 +1,17 @@
-import { MongoClient, Db, Collection } from 'mongodb';
+import { MongoClient, Db } from 'mongodb';
 
 let client: MongoClient | null = null;
 let dbInstance: Db | null = null;
 let isConnected = false;
+let indexesEnsured = false;
+let connectPromise: Promise<Db | null> | null = null;
+let persistQueue: Promise<boolean> = Promise.resolve(true);
+
+function resetMongoConnection(): void {
+  isConnected = false;
+  dbInstance = null;
+  indexesEnsured = false;
+}
 
 export async function getMongoDb(): Promise<Db | null> {
   const uri = process.env.MONGODB_URI?.trim();
@@ -12,33 +21,48 @@ export async function getMongoDb(): Promise<Db | null> {
     return dbInstance;
   }
 
-  try {
-    if (!client) {
-      client = new MongoClient(uri, {
-        connectTimeoutMS: 10000,
-        socketTimeoutMS: 45000,
-        maxPoolSize: 10,
-      });
-    }
-
-    if (!isConnected) {
-      await client.connect();
-      isConnected = true;
-    }
-
-    const dbName = process.env.MONGODB_DB_NAME?.trim() || 'nova_ai';
-    dbInstance = client.db(dbName);
-
-    // Ensure collections and indexes exist
-    await ensureIndexes(dbInstance);
-
-    return dbInstance;
-  } catch (err) {
-    console.error('MongoDB Atlas connection error:', err instanceof Error ? err.message : err);
-    isConnected = false;
-    dbInstance = null;
-    return null;
+  if (connectPromise) {
+    return connectPromise;
   }
+
+  connectPromise = (async () => {
+    try {
+      if (!client) {
+        client = new MongoClient(uri, {
+          connectTimeoutMS: 5000,
+          serverSelectionTimeoutMS: 5000,
+          socketTimeoutMS: 20000,
+          maxPoolSize: 10,
+        });
+        client.on('close', resetMongoConnection);
+        client.on('error', resetMongoConnection);
+        client.on('topologyClosed', resetMongoConnection);
+      }
+
+      if (!isConnected) {
+        await client.connect();
+        isConnected = true;
+      }
+
+      const dbName = process.env.MONGODB_DB_NAME?.trim() || 'nova_ai';
+      dbInstance = client.db(dbName);
+
+      if (!indexesEnsured) {
+        await ensureIndexes(dbInstance);
+        indexesEnsured = true;
+      }
+
+      return dbInstance;
+    } catch (err) {
+      console.error('MongoDB Atlas connection error:', err instanceof Error ? err.message : err);
+      resetMongoConnection();
+      return null;
+    } finally {
+      connectPromise = null;
+    }
+  })();
+
+  return connectPromise;
 }
 
 async function ensureIndexes(db: Db): Promise<void> {
@@ -71,7 +95,7 @@ async function ensureIndexes(db: Db): Promise<void> {
   }
 }
 
-export async function persistStoreToMongo(storeData: {
+export function persistStoreToMongo(storeData: {
   signingSecret?: string;
   users: any[];
   sessions: any[];
@@ -83,62 +107,69 @@ export async function persistStoreToMongo(storeData: {
   settingsByUser: Record<string, any>;
   providerHealth: Record<string, any>;
 }): Promise<boolean> {
-  const db = await getMongoDb();
-  if (!db) return false;
+  const run = async (): Promise<boolean> => {
+    const db = await getMongoDb();
+    if (!db) return false;
 
-  try {
-    // Upsert signing secret & metadata
-    await db.collection('metadata').updateOne(
-      { key: 'app_meta' },
-      { $set: { signingSecret: storeData.signingSecret, updatedAt: Date.now() } },
-      { upsert: true }
-    );
+    try {
+      if (storeData.signingSecret) {
+        await db.collection('metadata').updateOne(
+          { key: 'app_meta' },
+          { $set: { signingSecret: storeData.signingSecret, updatedAt: Date.now() } },
+          { upsert: true }
+        );
+      }
 
-    // Bulk sync collections if non-empty
-    const bulkUpsert = async (collName: string, items: any[]) => {
-      const coll = db.collection(collName);
-      if (items.length === 0) return;
-      const ops = items.map((item) => ({
+      const bulkUpsert = async (collName: string, items: any[]) => {
+        const coll = db.collection(collName);
+        if (items.length === 0) return;
+        const ops = items.map((item) => {
+          const { _id, ...clean } = item;
+          return {
+            updateOne: {
+              filter: { id: clean.id },
+              update: { $set: clean },
+              upsert: true,
+            },
+          };
+        });
+        for (let i = 0; i < ops.length; i += 500) {
+          await coll.bulkWrite(ops.slice(i, i + 500), { ordered: false });
+        }
+      };
+
+      await Promise.all([
+        bulkUpsert('users', storeData.users),
+        bulkUpsert('sessions', storeData.sessions),
+        bulkUpsert('projects', storeData.projects),
+        bulkUpsert('conversations', storeData.conversations),
+        bulkUpsert('messages', storeData.messages),
+        bulkUpsert('memories', storeData.memories),
+        bulkUpsert('attachments', storeData.attachments),
+      ]);
+
+      const settingsColl = db.collection('settings');
+      const settingsOps = Object.entries(storeData.settingsByUser).map(([userId, settings]) => ({
         updateOne: {
-          filter: { id: item.id },
-          update: { $set: item },
+          filter: { userId },
+          update: { $set: { userId, ...settings } },
           upsert: true,
         },
       }));
-      // Process in batches of 500
-      for (let i = 0; i < ops.length; i += 500) {
-        await coll.bulkWrite(ops.slice(i, i + 500), { ordered: false });
+      if (settingsOps.length > 0) {
+        await settingsColl.bulkWrite(settingsOps, { ordered: false });
       }
-    };
 
-    await Promise.all([
-      bulkUpsert('users', storeData.users),
-      bulkUpsert('sessions', storeData.sessions),
-      bulkUpsert('projects', storeData.projects),
-      bulkUpsert('conversations', storeData.conversations),
-      bulkUpsert('messages', storeData.messages),
-      bulkUpsert('memories', storeData.memories),
-      bulkUpsert('attachments', storeData.attachments),
-    ]);
-
-    // Sync settingsByUser
-    const settingsColl = db.collection('settings');
-    const settingsOps = Object.entries(storeData.settingsByUser).map(([userId, settings]) => ({
-      updateOne: {
-        filter: { userId },
-        update: { $set: { userId, ...settings } },
-        upsert: true,
-      },
-    }));
-    if (settingsOps.length > 0) {
-      await settingsColl.bulkWrite(settingsOps, { ordered: false });
+      return true;
+    } catch (err) {
+      console.error('Error persisting store to MongoDB Atlas:', err);
+      resetMongoConnection();
+      return false;
     }
+  };
 
-    return true;
-  } catch (err) {
-    console.error('Error persisting store to MongoDB Atlas:', err);
-    return false;
-  }
+  persistQueue = persistQueue.then(run, run);
+  return persistQueue;
 }
 
 export async function loadStoreFromMongo(): Promise<any | null> {
@@ -176,7 +207,6 @@ export async function loadStoreFromMongo(): Promise<any | null> {
       }
     }
 
-    // Strip MongoDB _id from all records
     const cleanId = (arr: any[]) =>
       arr.map((doc) => {
         const { _id, ...rest } = doc;
@@ -197,27 +227,168 @@ export async function loadStoreFromMongo(): Promise<any | null> {
     };
   } catch (err) {
     console.error('Error loading store from MongoDB Atlas:', err);
+    resetMongoConnection();
     return null;
   }
 }
 
-export async function upsertMongoRecord(collectionName: string, query: Record<string, any>, doc: Record<string, any>): Promise<void> {
+export async function fetchMongoSessionAndUser(
+  sessionId: string
+): Promise<{ session: any | null; user: any | null } | null> {
   const db = await getMongoDb();
-  if (!db) return;
+  if (!db) return null;
+
   try {
-    const { _id, ...clean } = doc;
-    await db.collection(collectionName).updateOne(query, { $set: clean }, { upsert: true });
+    const rawSession = await db.collection('sessions').findOne({ id: sessionId });
+    if (!rawSession) {
+      return { session: null, user: null };
+    }
+    const { _id: _sid, ...session } = rawSession;
+    const rawUser = session.userId
+      ? await db.collection('users').findOne({ id: session.userId })
+      : null;
+    let user: any = null;
+    if (rawUser) {
+      const { _id: _uid, ...cleanUser } = rawUser;
+      user = cleanUser;
+    }
+    return { session, user };
   } catch (err) {
-    console.error(`Error upserting to MongoDB ${collectionName}:`, err);
+    console.error('Error fetching session from MongoDB:', err);
+    resetMongoConnection();
+    return null;
   }
 }
 
-export async function deleteMongoRecord(collectionName: string, query: Record<string, any>): Promise<void> {
+export async function fetchMongoUserByEmail(
+  email: string
+): Promise<{ found: true; user: any } | { found: false } | null> {
   const db = await getMongoDb();
-  if (!db) return;
+  if (!db) return null;
+
+  try {
+    const rawUser = await db.collection('users').findOne({ email: email.trim().toLowerCase() });
+    if (!rawUser) return { found: false };
+    const { _id, ...user } = rawUser;
+    return { found: true, user };
+  } catch (err) {
+    console.error('Error fetching user by email from MongoDB:', err);
+    resetMongoConnection();
+    return null;
+  }
+}
+
+export async function upsertMongoAuthBundle(bundle: {
+  signingSecret?: string;
+  user?: any;
+  session?: any;
+  settings?: { userId: string; value: any };
+}): Promise<boolean> {
+  const db = await getMongoDb();
+  if (!db) return false;
+
+  try {
+    const tasks: Promise<unknown>[] = [];
+    if (bundle.signingSecret) {
+      tasks.push(
+        db.collection('metadata').updateOne(
+          { key: 'app_meta' },
+          { $set: { signingSecret: bundle.signingSecret, updatedAt: Date.now() } },
+          { upsert: true }
+        )
+      );
+    }
+    if (bundle.user) {
+      const { _id, ...cleanUser } = bundle.user;
+      tasks.push(
+        db.collection('users').updateOne(
+          { id: cleanUser.id },
+          { $set: cleanUser },
+          { upsert: true }
+        )
+      );
+    }
+    if (bundle.session) {
+      const { _id, ...cleanSession } = bundle.session;
+      tasks.push(
+        db.collection('sessions').updateOne(
+          { id: cleanSession.id },
+          { $set: cleanSession },
+          { upsert: true }
+        )
+      );
+    }
+    if (bundle.settings) {
+      tasks.push(
+        db.collection('settings').updateOne(
+          { userId: bundle.settings.userId },
+          { $set: { userId: bundle.settings.userId, ...bundle.settings.value } },
+          { upsert: true }
+        )
+      );
+    }
+    await Promise.all(tasks);
+    return true;
+  } catch (err) {
+    console.error('Error upserting auth bundle to MongoDB:', err);
+    resetMongoConnection();
+    return false;
+  }
+}
+
+export async function deleteMongoUserCascade(userId: string): Promise<boolean> {
+  const db = await getMongoDb();
+  if (!db) return false;
+
+  try {
+    await Promise.all([
+      db.collection('users').deleteOne({ id: userId }),
+      db.collection('sessions').deleteMany({ userId }),
+      db.collection('projects').deleteMany({ userId }),
+      db.collection('conversations').deleteMany({ userId }),
+      db.collection('messages').deleteMany({ userId }),
+      db.collection('memories').deleteMany({ userId }),
+      db.collection('attachments').deleteMany({ userId }),
+      db.collection('settings').deleteOne({ userId }),
+    ]);
+    return true;
+  } catch (err) {
+    console.error('Error deleting user cascade from MongoDB:', err);
+    resetMongoConnection();
+    return false;
+  }
+}
+
+export async function upsertMongoRecord(
+  collectionName: string,
+  query: Record<string, any>,
+  doc: Record<string, any>
+): Promise<boolean> {
+  const db = await getMongoDb();
+  if (!db) return false;
+  try {
+    const { _id, ...clean } = doc;
+    await db.collection(collectionName).updateOne(query, { $set: clean }, { upsert: true });
+    return true;
+  } catch (err) {
+    console.error(`Error upserting to MongoDB ${collectionName}:`, err);
+    resetMongoConnection();
+    return false;
+  }
+}
+
+export async function deleteMongoRecord(
+  collectionName: string,
+  query: Record<string, any>
+): Promise<boolean> {
+  const db = await getMongoDb();
+  if (!db) return false;
   try {
     await db.collection(collectionName).deleteOne(query);
+    return true;
   } catch (err) {
     console.error(`Error deleting from MongoDB ${collectionName}:`, err);
+    resetMongoConnection();
+    return false;
   }
 }
