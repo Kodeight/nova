@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Code2,
   Compass,
-  EyeOff,
   FileSpreadsheet,
   ImagePlus,
   Loader2,
@@ -11,6 +10,7 @@ import {
   SquarePen,
   User,
 } from 'lucide-react';
+import { TemporaryChatIcon } from './components/TemporaryChatIcon';
 import { AccountMenu } from './components/AccountMenu';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { AuthView } from './components/AuthView';
@@ -107,7 +107,7 @@ const SUGGESTIONS = [
     label: 'Start a temporary chat',
     action: 'temporary' as const,
     prompt: '',
-    icon: <EyeOff className="w-4 h-4 text-white shrink-0" />,
+    icon: <TemporaryChatIcon className="w-4 h-4 text-white shrink-0" />,
   },
 ];
 
@@ -1323,11 +1323,11 @@ export default function App() {
                 }
               >
                 {isTemporaryChat ? (
-                  <EyeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                  <TemporaryChatIcon className="w-[18px] h-[18px]" strokeWidth={1.75} />
                 ) : !showEmptyHome ? (
                   <SquarePen className="w-[18px] h-[18px]" strokeWidth={1.75} />
                 ) : (
-                  <EyeOff className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                  <TemporaryChatIcon className="w-[18px] h-[18px]" strokeWidth={1.75} />
                 )}
               </button>
             </div>
@@ -1466,7 +1466,7 @@ export default function App() {
             <div className="mx-auto max-w-3xl w-full px-5 sm:px-6 pt-3">
               <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-2xl bg-blue-600/15 border border-blue-500/35 text-blue-200 text-xs shadow-sm">
                 <div className="flex items-center gap-2.5">
-                  <EyeOff className="w-4 h-4 text-blue-400 shrink-0" />
+                  <TemporaryChatIcon className="w-4 h-4 text-blue-400 shrink-0" />
                   <span>Temporary chat active — messages won't be saved to your history.</span>
                 </div>
                 <button

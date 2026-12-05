@@ -4,7 +4,6 @@ import {
   Check,
   ChevronUp,
   Download,
-  EyeOff,
   FolderKanban,
   ImagePlus,
   MessageSquare,
@@ -16,6 +15,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { TemporaryChatIcon } from './TemporaryChatIcon';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { ActiveView, AuthUser, ConversationItem, ProjectItem, SettingsSection } from '../types';
 import { AccountMenu } from './AccountMenu';
@@ -190,7 +190,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title={isTemporaryChat ? 'Temporary chat active' : 'Start temporary chat'}
             aria-label="Temporary chat"
           >
-            <EyeOff className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+            <TemporaryChatIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
           </button>
 
           <button
@@ -559,7 +559,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           title={isTemporaryChat ? 'Temporary chat active' : 'Temporary chat'}
           aria-label="Temporary chat"
         >
-          <EyeOff className="w-4 h-4" strokeWidth={1.75} />
+          <TemporaryChatIcon className="w-4 h-4" strokeWidth={1.75} />
         </button>
       </div>
 
