@@ -42,7 +42,7 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
           message: 'Please sign in to start a voice conversation.',
         })
       );
-      clientWs.close();
+      clientWs.close(4001, 'UNAUTHORIZED');
       return;
     }
 
@@ -66,7 +66,7 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
           message: 'Real-time voice is temporarily unavailable.',
         })
       );
-      clientWs.close();
+      clientWs.close(4003, 'NO_LIVE_PROVIDER');
       return;
     }
 
@@ -87,14 +87,12 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
       memories,
       project,
       conversationSummary: conversation.summary,
+      voiceMode: true,
     });
-
-    systemInstruction +=
-      '\n\nVoice mode instructions:\n- Speak naturally, warmly, and concisely as in a live spoken conversation.\n- Avoid reading out long markdown tables or symbol-heavy formatting aloud.\n- Respond promptly and allow natural interruption.';
 
     if (recentMessages.length > 0) {
       const historyBlock = recentMessages
-        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content.slice(0, 600)}`)
+        .map((m) => `${m.role === 'user' ? 'User' : 'Nova'}: ${m.content.slice(0, 600)}`)
         .join('\n');
       systemInstruction += `\n\nRecent conversation context:\n${historyBlock}`;
     }
@@ -102,7 +100,28 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
     let userTurnText = '';
     let assistantTurnText = '';
     let closed = false;
+    let setupDone = false;
+    let isAlive = true;
     let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+    let rejectSetup: ((err: Error) => void) | null = null;
+
+    const heartbeatTimer = setInterval(() => {
+      if (closed || clientWs.readyState !== WebSocket.OPEN) return;
+      if (!isAlive) {
+        clientWs.terminate();
+        return;
+      }
+      isAlive = false;
+      try {
+        clientWs.ping();
+      } catch {
+        // Ignore ping errors
+      }
+    }, 20_000);
+
+    clientWs.on('pong', () => {
+      isAlive = true;
+    });
 
     const flushTurnToDb = (saveUserEvenIfNoAssistant = false) => {
       const u = userTurnText.trim();
@@ -165,109 +184,170 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
     };
 
     try {
-      session = await liveAi.live.connect({
-        model: 'gemini-4-live',
-        config: {
-          responseModalities: [Modality.AUDIO],
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName },
-            },
-          },
-          systemInstruction,
-        },
-        callbacks: {
-          onopen: () => {
-            recordProviderSuccess('gemini:gemini-4-live');
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(
-                JSON.stringify({
-                  type: 'ready',
-                  conversationId,
-                  voiceName,
-                })
-              );
-            }
-          },
-          onmessage: (message: LiveServerMessage) => {
-            if (closed) return;
-            const content = message.serverContent;
-
-            if (content?.inputTranscription?.text) {
-              userTurnText += content.inputTranscription.text;
-              if (clientWs.readyState === WebSocket.OPEN) {
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'inputTranscript',
-                    text: userTurnText.trim(),
-                  })
-                );
-              }
-            }
-
-            if (content?.outputTranscription?.text) {
-              assistantTurnText += content.outputTranscription.text;
-              if (clientWs.readyState === WebSocket.OPEN) {
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'outputTranscript',
-                    text: assistantTurnText.trim(),
-                  })
-                );
-              }
-            }
-
-            for (const part of content?.modelTurn?.parts ?? []) {
-              if (part.inlineData?.data && clientWs.readyState === WebSocket.OPEN) {
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'audio',
-                    data: part.inlineData.data,
-                  })
-                );
-              }
-            }
-
-            if (content?.interrupted) {
-              if (clientWs.readyState === WebSocket.OPEN) {
-                clientWs.send(JSON.stringify({ type: 'interrupted' }));
-              }
-              flushTurnToDb(true);
-            }
-
-            if (content?.turnComplete) {
-              flushTurnToDb(false);
-            }
-          },
-          onerror: (err: unknown) => {
-            const msg = err instanceof Error ? err.message : 'Live session error';
-            const lower = msg.toLowerCase();
-            recordProviderFailure(
-              'gemini:gemini-4-live',
-              msg,
-              lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')
-            );
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(
-                JSON.stringify({
-                  type: 'error',
-                  code: 'LIVE_SESSION_ERROR',
-                  message: 'Voice session interrupted.',
-                })
-              );
-            }
-          },
-          onclose: () => {
-            if (!closed && clientWs.readyState === WebSocket.OPEN) {
-              flushTurnToDb(true);
-              clientWs.send(JSON.stringify({ type: 'closed' }));
-            }
-          },
-        },
+      const setupAbortPromise = new Promise<never>((_, reject) => {
+        rejectSetup = reject;
       });
+      const setupTimeoutTimer = setTimeout(() => {
+        rejectSetup?.(new Error('Gemini Live setup timed out.'));
+      }, 12_000);
+
+      try {
+        session = await Promise.race([
+          liveAi.live.connect({
+            model: 'gemini-4-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+              systemInstruction,
+            },
+            callbacks: {
+              onopen: () => {
+                // Wait until setupComplete resolves before signaling 'ready' to the client
+              },
+              onmessage: (message: LiveServerMessage) => {
+                if (closed) return;
+                const content = message.serverContent;
+
+                if (content?.interimInputTranscription?.text) {
+                  if (clientWs.readyState === WebSocket.OPEN) {
+                    clientWs.send(
+                      JSON.stringify({
+                        type: 'interimInputTranscript',
+                        text: (userTurnText + content.interimInputTranscription.text).trim(),
+                      })
+                    );
+                  }
+                }
+
+                if (content?.inputTranscription?.text) {
+                  userTurnText += content.inputTranscription.text;
+                  if (clientWs.readyState === WebSocket.OPEN) {
+                    clientWs.send(
+                      JSON.stringify({
+                        type: 'inputTranscript',
+                        text: userTurnText.trim(),
+                      })
+                    );
+                  }
+                }
+
+                if (content?.outputTranscription?.text) {
+                  assistantTurnText += content.outputTranscription.text;
+                  if (clientWs.readyState === WebSocket.OPEN) {
+                    clientWs.send(
+                      JSON.stringify({
+                        type: 'outputTranscript',
+                        text: assistantTurnText.trim(),
+                      })
+                    );
+                  }
+                }
+
+                for (const part of content?.modelTurn?.parts ?? []) {
+                  if (part.inlineData?.data && clientWs.readyState === WebSocket.OPEN) {
+                    clientWs.send(
+                      JSON.stringify({
+                        type: 'audio',
+                        data: part.inlineData.data,
+                        mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
+                      })
+                    );
+                  }
+                }
+
+                if (content?.interrupted) {
+                  if (clientWs.readyState === WebSocket.OPEN) {
+                    clientWs.send(JSON.stringify({ type: 'interrupted' }));
+                  }
+                  flushTurnToDb(true);
+                }
+
+                if (content?.turnComplete) {
+                  if (clientWs.readyState === WebSocket.OPEN) {
+                    clientWs.send(JSON.stringify({ type: 'modelTurnDone' }));
+                  }
+                  flushTurnToDb(false);
+                }
+              },
+              onerror: (err: unknown) => {
+                const msg = err instanceof Error ? err.message : 'Live session error';
+                const lower = msg.toLowerCase();
+                recordProviderFailure(
+                  'gemini:gemini-4-live',
+                  msg,
+                  lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')
+                );
+                if (!setupDone) {
+                  rejectSetup?.(new Error(msg));
+                  return;
+                }
+                if (!closed && clientWs.readyState === WebSocket.OPEN) {
+                  clientWs.send(
+                    JSON.stringify({
+                      type: 'error',
+                      code: 'LIVE_SESSION_ERROR',
+                      message: 'Voice session interrupted.',
+                    })
+                  );
+                }
+              },
+              onclose: (ev: unknown) => {
+                const closeEv = ev as { code?: number; reason?: string } | undefined;
+                if (!setupDone) {
+                  rejectSetup?.(
+                    new Error(
+                      `Live upstream closed during setup (${closeEv?.code ?? 'unknown'}: ${closeEv?.reason || 'no reason'})`
+                    )
+                  );
+                  return;
+                }
+                if (!closed && clientWs.readyState === WebSocket.OPEN) {
+                  flushTurnToDb(true);
+                  clientWs.send(
+                    JSON.stringify({
+                      type: 'closed',
+                      conversationId,
+                      code: closeEv?.code,
+                    })
+                  );
+                  clientWs.close(1012, 'LIVE_UPSTREAM_CLOSED');
+                }
+              },
+            },
+          }),
+          setupAbortPromise,
+        ]);
+      } finally {
+        clearTimeout(setupTimeoutTimer);
+      }
+
+      setupDone = true;
+      recordProviderSuccess('gemini:gemini-4-live');
+
+      if (closed || clientWs.readyState !== WebSocket.OPEN) {
+        try {
+          session.close();
+        } catch {
+          // Ignore close error
+        }
+        return;
+      }
+
+      clientWs.send(
+        JSON.stringify({
+          type: 'ready',
+          conversationId,
+          voiceName,
+        })
+      );
     } catch (err) {
+      clearInterval(heartbeatTimer);
       const msg = err instanceof Error ? err.message : String(err);
       const lower = msg.toLowerCase();
       recordProviderFailure(
@@ -280,33 +360,48 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
           JSON.stringify({
             type: 'error',
             code: 'LIVE_CONNECT_FAILED',
-            message: 'Real-time voice is temporarily unavailable.',
+            message: 'Switching to high-compatibility voice mode…',
           })
         );
-        clientWs.close();
+        clientWs.close(1011, 'LIVE_CONNECT_FAILED');
       }
       return;
     }
 
     clientWs.on('message', (raw) => {
-      if (closed || !session) return;
+      isAlive = true;
+      if (closed) return;
       try {
         const msg = JSON.parse(raw.toString()) as {
           type?: string;
           data?: string;
+          mimeType?: string;
           text?: string;
         };
+        if (msg.type === 'ping') {
+          if (clientWs.readyState === WebSocket.OPEN) {
+            clientWs.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          }
+          return;
+        }
+        if (!session) return;
         if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
           session.sendRealtimeInput({
-            audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+            audio: {
+              data: msg.data,
+              mimeType: msg.mimeType || 'audio/pcm;rate=16000',
+            },
           });
+        } else if (msg.type === 'audioStreamEnd') {
+          session.sendRealtimeInput({ audioStreamEnd: true });
         } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
           session.sendRealtimeInput({ text: msg.text.trim() });
         } else if (msg.type === 'stop') {
           closed = true;
+          clearInterval(heartbeatTimer);
           flushTurnToDb(true);
           session.close();
-          clientWs.close();
+          clientWs.close(1000, 'CLIENT_STOPPED');
         }
       } catch {
         // Ignore malformed client frames
@@ -315,6 +410,7 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
 
     clientWs.on('close', () => {
       closed = true;
+      clearInterval(heartbeatTimer);
       flushTurnToDb(true);
       try {
         session?.close();

@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
@@ -74,8 +75,17 @@ import { getGeminiClient, getGeminiTtsClient } from './server/gemini.ts';
 import { REFRESH_TOKEN_TTL_MS } from './server/auth.ts';
 
 const PORT = process.env.NODE_ENV === 'production' ? Number(process.env.PORT) || 3000 : 3000;
-const TMP_UPLOAD_DIR = path.resolve(process.cwd(), 'tmp-uploads');
-fs.mkdirSync(TMP_UPLOAD_DIR, { recursive: true });
+const TMP_UPLOAD_DIR = (() => {
+  const localTmp = path.resolve(process.cwd(), 'tmp-uploads');
+  try {
+    fs.mkdirSync(localTmp, { recursive: true });
+    return localTmp;
+  } catch {
+    const osTmp = path.join(os.tmpdir(), 'nova-tmp-uploads');
+    fs.mkdirSync(osTmp, { recursive: true });
+    return osTmp;
+  }
+})();
 
 const upload = multer({
   dest: TMP_UPLOAD_DIR,
@@ -536,6 +546,23 @@ app.post('/api/images/generate', requireAuth, async (req: AuthenticatedRequest, 
   }
 });
 
+function sanitizeTextForSpeech(input: string): string {
+  return input
+    .replace(/```[\s\S]*?```/g, ' ') // omit code blocks
+    .replace(/`([^`]+)`/g, '$1') // unwrap inline code
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1') // markdown images
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') // markdown links -> label
+    .replace(/https?:\/\/\S+/g, '') // raw URLs
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '') // headings
+    .replace(/^\s*[-*+•]\s+/gm, '') // bullet prefixes
+    .replace(/^\s*\d+\.\s+/gm, '') // numbered prefixes
+    .replace(/\|/g, ' ') // table pipes
+    .replace(/[*_~>#]/g, '') // remaining markdown symbols
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 2500);
+}
+
 // Audio Transcription & TTS endpoints
 app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (req, res) => {
   const file = req.file;
@@ -550,21 +577,30 @@ app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (re
       return;
     }
     const audioBuf = fs.readFileSync(file.path);
+    const cleanMime = (file.mimetype || 'audio/wav').split(';')[0].trim() || 'audio/wav';
     const result = await ai.models.generateContent({
       model: 'gemini-3.5-transcribe',
       contents: {
         parts: [
           {
             inlineData: {
-              mimeType: file.mimetype || 'audio/webm',
+              mimeType: cleanMime,
               data: audioBuf.toString('base64'),
             },
           },
-          { text: 'Transcribe this audio accurately. Return only the spoken text.' },
+          {
+            text: 'Transcribe the spoken speech accurately in its original language. Return only the spoken words with natural punctuation. If there is only silence or background noise with no clear speech, return an empty string.',
+          },
         ],
       },
     });
-    res.json({ text: (result.text ?? '').trim() });
+    const raw = (result.text ?? '').trim();
+    const cleaned = /^(?:\[(?:silence|noise|inaudible|no speech|music|blank_audio)\]|\((?:silence|noise|inaudible|no speech)\))$/i.test(
+      raw
+    )
+      ? ''
+      : raw;
+    res.json({ text: cleaned });
   } catch {
     res.status(502).json({ error: 'Audio transcription is temporarily unavailable. Please try again shortly.' });
   } finally {
@@ -584,16 +620,33 @@ app.post('/api/audio/tts', requireAuth, async (req: AuthenticatedRequest, res) =
     return;
   }
   try {
-    const cleanText = text.replace(/[#*`]/g, '').slice(0, 2500);
+    const cleanText = sanitizeTextForSpeech(text);
+    if (!cleanText) {
+      res.status(400).json({ error: 'No speakable text provided.' });
+      return;
+    }
+    const resolvedVoice = voiceName || getSettings(req.user!.id).voiceName || 'Zephyr';
     const response = await ttsAi.models.generateContent({
       model: 'gemini-3.8-flash-lite-tts',
-      contents: [{ role: 'user', parts: [{ text: cleanText }] }],
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: cleanText,
+              speechMetadata: {
+                style: 'Warm, natural, conversational personal assistant with clear pronunciation and natural pauses',
+              },
+            },
+          ],
+        },
+      ],
       config: {
         responseModalities: ['AUDIO'],
         speechConfig: {
           voiceConfig: {
             prebuiltVoiceConfig: {
-              voiceName: voiceName || getSettings(req.user!.id).voiceName || 'Zephyr',
+              voiceName: resolvedVoice,
             },
           },
         },
@@ -610,17 +663,114 @@ app.post('/api/audio/tts', requireAuth, async (req: AuthenticatedRequest, res) =
   }
 });
 
+app.post('/api/audio/tts/stream', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const { text, voiceName } = req.body ?? {};
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    res.status(400).json({ error: 'Text is required.' });
+    return;
+  }
+  const ttsAi = getGeminiTtsClient();
+  if (!ttsAi) {
+    res.status(503).json({ error: 'Voice playback is temporarily unavailable.' });
+    return;
+  }
+
+  const cleanText = sanitizeTextForSpeech(text);
+  if (!cleanText) {
+    res.status(400).json({ error: 'No speakable text provided.' });
+    return;
+  }
+
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      abortController.abort();
+    }
+  });
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const sendEvent = (data: Record<string, unknown>) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(data)}\n\n`);
+    }
+  };
+
+  try {
+    const resolvedVoice = voiceName || getSettings(req.user!.id).voiceName || 'Zephyr';
+    const responseStream = await ttsAi.models.generateContentStream({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: cleanText,
+              speechMetadata: {
+                style: 'Warm, natural, conversational personal assistant with clear pronunciation and natural pauses',
+              },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: resolvedVoice,
+            },
+          },
+        },
+        abortSignal: abortController.signal,
+      },
+    });
+
+    let emittedChunks = 0;
+    for await (const chunk of responseStream) {
+      if (abortController.signal.aborted || res.writableEnded) break;
+      for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+        const data = part.inlineData?.data;
+        if (data) {
+          emittedChunks++;
+          sendEvent({ type: 'audio', data, sampleRate: 24000 });
+        }
+      }
+    }
+
+    if (emittedChunks === 0 && !abortController.signal.aborted) {
+      sendEvent({ type: 'error', message: 'Voice playback returned empty audio.' });
+    } else {
+      sendEvent({ type: 'done' });
+    }
+    res.end();
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      res.end();
+      return;
+    }
+    sendEvent({ type: 'error', message: 'Voice playback is temporarily unavailable.' });
+    res.end();
+  }
+});
+
 // Streaming Chat Endpoint (SSE) scoped per authenticated user
 app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
   const {
     conversationId: reqConvId,
+    clientConversationId,
+    clientMessageId,
     content,
     attachmentIds = [],
     preferredProviderId,
     editMessageId,
     regenerateFromMessageId,
     projectId,
+    voiceMode,
   } = req.body ?? {};
 
   const abortController = new AbortController();
@@ -643,9 +793,15 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
 
   try {
     const settings = getSettings(userId);
-    let conversation = reqConvId ? getConversation(String(reqConvId), userId) : null;
+    const lookupConvId = reqConvId ? String(reqConvId) : clientConversationId ? String(clientConversationId) : '';
+    let conversation = lookupConvId ? getConversation(lookupConvId, userId) : null;
     if (!conversation) {
+      const safeClientConvId =
+        typeof clientConversationId === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(clientConversationId)
+          ? clientConversationId
+          : undefined;
       conversation = createConversation(userId, {
+        id: safeClientConvId,
         title: 'New conversation',
         projectId: projectId || null,
         modelPreference: preferredProviderId || settings.primaryProvider || 'auto',
@@ -704,12 +860,24 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
 
     let savedUserMsg = null;
     if (!regenerateFromMessageId) {
-      savedUserMsg = createMessage(userId, {
-        conversationId: conversation.id,
-        role: 'user',
-        content: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).'),
-        attachments: attachmentRefs,
-      });
+      const safeClientMsgId =
+        typeof clientMessageId === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(clientMessageId)
+          ? clientMessageId
+          : undefined;
+      const existingMsg = safeClientMsgId ? getMessage(safeClientMsgId, userId) : null;
+      if (existingMsg && existingMsg.conversationId === conversation.id) {
+        // Re-using previously persisted message on retry: clean up any partial turns after it so retry never duplicates
+        deleteMessagesFrom(conversation.id, userId, existingMsg.createdAt + 1);
+        savedUserMsg = existingMsg;
+      } else {
+        savedUserMsg = createMessage(userId, {
+          id: safeClientMsgId,
+          conversationId: conversation.id,
+          role: 'user',
+          content: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).'),
+          attachments: attachmentRefs,
+        });
+      }
     }
 
     const allMsgs = listMessages(conversation.id, userId);
@@ -759,6 +927,7 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
       memories,
       project: activeProject,
       conversationSummary: summary,
+      voiceMode: Boolean(voiceMode),
     });
 
     const turns = buildTurnsWithTokenBudget(recentMessages);

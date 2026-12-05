@@ -1,8 +1,30 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+function resolveWritableDataDir(): string {
+  const candidates = [
+    process.env.NOVA_DATA_DIR?.trim(),
+    path.resolve(process.cwd(), 'data'),
+    path.join(os.tmpdir(), 'nova-data'),
+  ].filter((v): v is string => Boolean(v));
+
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const probe = path.join(dir, `.write-probe-${process.pid}`);
+      fs.writeFileSync(probe, 'ok');
+      fs.unlinkSync(probe);
+      return dir;
+    } catch {
+      // Try next writable directory (e.g. /tmp on read-only serverless environments)
+    }
+  }
+  return path.join(os.tmpdir(), 'nova-data');
+}
+
+export const DATA_DIR = resolveWritableDataDir();
 export const UPLOAD_DIR = path.resolve(DATA_DIR, 'uploads');
 export const JSON_DB_PATH = path.resolve(DATA_DIR, 'nova-db.json');
 
@@ -143,6 +165,7 @@ export interface ProviderHealthRecord {
 }
 
 interface NovaJsonSchema {
+  signingSecret?: string;
   users: UserRecord[];
   sessions: SessionRecord[];
   projects: ProjectRecord[];
@@ -203,6 +226,7 @@ function loadJsonDb(): NovaJsonSchema {
         }))
       : [];
     return {
+      signingSecret: typeof parsed.signingSecret === 'string' ? parsed.signingSecret : undefined,
       users: Array.isArray(parsed.users) ? parsed.users : [],
       sessions: normalizedSessions,
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
@@ -241,6 +265,15 @@ const store: NovaJsonSchema = loadJsonDb();
 
 function saveStore(): void {
   persistJsonDb(store);
+}
+
+export function getOrCreateSigningSecret(): string {
+  if (store.signingSecret && store.signingSecret.length >= 32) {
+    return store.signingSecret;
+  }
+  store.signingSecret = crypto.randomBytes(32).toString('hex');
+  saveStore();
+  return store.signingSecret;
 }
 
 // Clean up legacy SQLite files if present so JSON DB is single source of truth
@@ -533,6 +566,10 @@ export function createConversation(
     modelPreference?: string;
   }
 ): ConversationRecord {
+  if (input?.id) {
+    const existing = store.conversations.find((c) => c.id === input.id && c.userId === userId);
+    if (existing) return existing;
+  }
   const now = Date.now();
   const rec: ConversationRecord = {
     id: input?.id || crypto.randomUUID(),
@@ -614,6 +651,12 @@ export function createMessage(
     generatedImages?: GeneratedImageRef[];
   }
 ): MessageRecord {
+  if (input.id) {
+    const existing = store.messages.find(
+      (m) => m.id === input.id && m.conversationId === input.conversationId && m.userId === userId
+    );
+    if (existing) return existing;
+  }
   const now = Date.now();
   const rec: MessageRecord = {
     id: input.id || crypto.randomUUID(),

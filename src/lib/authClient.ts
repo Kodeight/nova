@@ -1,4 +1,5 @@
 import type { AuthUser } from '../types';
+import { computeBackoffDelay, fetchWithTimeout } from './connectionManager';
 
 export interface SessionCredentials {
   user: AuthUser;
@@ -114,13 +115,18 @@ async function performRefreshNetworkCall(): Promise<
 > {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch('/api/auth/refresh', {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          'X-Requested-With': 'nova-client',
+      const res = await fetchWithTimeout(
+        '/api/auth/refresh',
+        {
+          method: 'POST',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            'X-Requested-With': 'nova-client',
+          },
         },
-      });
+        8000
+      );
 
       if (res.ok) {
         const data = (await res.json()) as {
@@ -139,19 +145,19 @@ async function performRefreshNetworkCall(): Promise<
         }
       }
 
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         return { ok: false, fatal: true };
       }
 
-      // Transient 5xx -> retry briefly before returning non-fatal error
+      // Transient 403/429/5xx -> retry briefly before returning non-fatal error
       if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 450, maxMs: 1200 })));
         continue;
       }
       return { ok: false, fatal: false };
     } catch {
       if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 450));
+        await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 450, maxMs: 1200 })));
         continue;
       }
       return { ok: false, fatal: false };
@@ -206,7 +212,7 @@ export async function ensureFreshAccessToken(): Promise<string | null> {
 }
 
 export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const headers: Record<string, string> = {
         'X-Requested-With': 'nova-client',
@@ -214,15 +220,23 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
       if (currentToken) {
         headers.Authorization = `Bearer ${currentToken}`;
       }
-      const res = await fetch('/api/auth/session', {
-        method: 'GET',
-        credentials: 'include',
-        headers,
-      });
+      const res = await fetchWithTimeout(
+        '/api/auth/session',
+        {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers,
+        },
+        6000
+      );
 
       if (!res.ok) {
-        if (attempt < 2 && res.status >= 500) {
-          await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+        if (res.status === 401 || res.status === 403) {
+          return { status: 'unauthenticated' };
+        }
+        if (attempt === 0 && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
           continue;
         }
         return { status: 'network_error' };
@@ -247,8 +261,8 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
 
       return { status: 'unauthenticated' };
     } catch {
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
         continue;
       }
       return { status: 'network_error' };
@@ -257,10 +271,14 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
   return { status: 'network_error' };
 }
 
-export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+export async function apiFetch(
+  input: string,
+  init: RequestInit & { timeoutMs?: number } = {}
+): Promise<Response> {
+  const { timeoutMs = 0, ...fetchInit } = init;
   const token = await ensureFreshAccessToken();
   const buildHeaders = (t: string | null) => {
-    const h = new Headers(init.headers);
+    const h = new Headers(fetchInit.headers);
     h.set('X-Requested-With', 'nova-client');
     if (t) {
       h.set('Authorization', `Bearer ${t}`);
@@ -268,20 +286,28 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     return h;
   };
 
-  let res = await fetch(input, {
-    ...init,
-    credentials: 'include',
-    headers: buildHeaders(token),
-  });
+  let res = await fetchWithTimeout(
+    input,
+    {
+      ...fetchInit,
+      credentials: 'include',
+      headers: buildHeaders(token),
+    },
+    timeoutMs
+  );
 
   if (res.status === 401) {
     const refreshed = await refreshSessionSingleFlight();
     if (refreshed.ok) {
-      res = await fetch(input, {
-        ...init,
-        credentials: 'include',
-        headers: buildHeaders(refreshed.session.token),
-      });
+      res = await fetchWithTimeout(
+        input,
+        {
+          ...fetchInit,
+          credentials: 'include',
+          headers: buildHeaders(refreshed.session.token),
+        },
+        timeoutMs
+      );
     } else if (refreshed.fatal) {
       clearLocalSession(true);
       for (const fn of invalidatedListeners) fn();

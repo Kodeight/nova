@@ -32,6 +32,12 @@ import {
   subscribeSessionInvalidated,
   subscribeSessionUpdated,
 } from './lib/authClient';
+import {
+  probeServerHealth,
+  ReconnectionManager,
+  type ConnectionSnapshot,
+} from './lib/connectionManager';
+import { unlockVoiceOutputContext } from './lib/voiceAudio';
 import type {
   ActiveView,
   AuthUser,
@@ -92,6 +98,18 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [bootNetworkError, setBootNetworkError] = useState<boolean>(false);
+  const [bootConn, setBootConn] = useState<ConnectionSnapshot>({
+    status: 'connected',
+    attempt: 0,
+    lastError: null,
+    nextRetryAt: null,
+  });
+  const [bgConn, setBgConn] = useState<ConnectionSnapshot>({
+    status: 'connected',
+    attempt: 0,
+    lastError: null,
+    nextRetryAt: null,
+  });
 
   const [activeView, setActiveView] = useState<ActiveView>('chat');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -105,7 +123,12 @@ export default function App() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
     const hash = window.location.hash;
     const match = hash.match(/c=([a-zA-Z0-9-]+)/);
-    return match ? match[1] : null;
+    if (match) return match[1];
+    try {
+      return sessionStorage.getItem('nova_active_conv_id') || null;
+    } catch {
+      return null;
+    }
   });
   const [messages, setMessages] = useState<MessageItem[]>([]);
 
@@ -113,9 +136,24 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
 
-  // Composer & Streaming State
-  const [composerText, setComposerText] = useState('');
-  const [pendingAttachments, setPendingAttachments] = useState<UploadedAttachment[]>([]);
+  // Composer & Streaming State (draft restored across refreshes/network drops)
+  const draftKey = `nova_draft_${activeConversationId || 'new'}`;
+  const draftAttKey = `nova_draft_att_${activeConversationId || 'new'}`;
+  const [composerText, setComposerText] = useState(() => {
+    try {
+      return sessionStorage.getItem(`nova_draft_${activeConversationId || 'new'}`) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [pendingAttachments, setPendingAttachments] = useState<UploadedAttachment[]>(() => {
+    try {
+      const raw = sessionStorage.getItem(`nova_draft_att_${activeConversationId || 'new'}`);
+      return raw ? (JSON.parse(raw) as UploadedAttachment[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
@@ -124,12 +162,41 @@ export default function App() {
   const [streamingText, setStreamingText] = useState('');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const pendingSendIdsRef = useRef<Map<string, { clientConversationId: string; clientMessageId: string }>>(new Map());
+  const bootReconnRef = useRef<ReconnectionManager | null>(null);
+  const bgReconnRef = useRef<ReconnectionManager | null>(null);
 
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [createInitialPrompt, setCreateInitialPrompt] = useState('');
 
+  // Persist unsent composer text & attachments in sessionStorage
+  useEffect(() => {
+    try {
+      if (composerText) {
+        sessionStorage.setItem(draftKey, composerText);
+      } else {
+        sessionStorage.removeItem(draftKey);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [draftKey, composerText]);
+
+  useEffect(() => {
+    try {
+      if (pendingAttachments.length > 0) {
+        sessionStorage.setItem(draftAttKey, JSON.stringify(pendingAttachments));
+      } else {
+        sessionStorage.removeItem(draftAttKey);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [draftAttKey, pendingAttachments]);
+
   const clearAuthState = useCallback(() => {
     abortControllerRef.current?.abort();
+    bgReconnRef.current?.stop();
     setAuthUser(null);
     setConversations([]);
     setMessages([]);
@@ -142,21 +209,28 @@ export default function App() {
     setSettings(DEFAULT_SETTINGS);
     setActiveView('chat');
     setVoiceOpen(false);
+    try {
+      sessionStorage.removeItem('nova_active_conv_id');
+    } catch {
+      // Ignore
+    }
   }, []);
 
-  const attemptBootRestore = useCallback(async () => {
-    setBootNetworkError(false);
+  const attemptBootRestore = useCallback(async (): Promise<boolean> => {
     try {
       const result = await restoreSessionOnBoot();
       if (result.status === 'authenticated') {
         setAuthUser(result.session.user);
         setBootNetworkError(false);
-      } else if (result.status === 'unauthenticated') {
+        return true;
+      }
+      if (result.status === 'unauthenticated') {
         setAuthUser(null);
         setBootNetworkError(false);
-      } else {
-        setBootNetworkError(true);
+        return true;
       }
+      setBootNetworkError(true);
+      return false;
     } finally {
       setAuthChecking(false);
     }
@@ -165,6 +239,32 @@ export default function App() {
   useEffect(() => {
     attemptBootRestore();
   }, [attemptBootRestore]);
+
+  useEffect(() => {
+    const manager = new ReconnectionManager({
+      onAttempt: async () => {
+        const healthy = await probeServerHealth(5000);
+        if (!healthy) return false;
+        return attemptBootRestore();
+      },
+      onStateChange: setBootConn,
+      backoff: { baseMs: 900, maxMs: 18_000, factor: 2, jitterRatio: 0.25 },
+      errorThresholdAttempts: 3,
+    });
+    bootReconnRef.current = manager;
+    return () => {
+      manager.destroy();
+      bootReconnRef.current = null;
+    };
+  }, [attemptBootRestore]);
+
+  useEffect(() => {
+    if (bootNetworkError && !authUser) {
+      bootReconnRef.current?.start('Waiting for connection to restore your session without signing you out.');
+    } else {
+      bootReconnRef.current?.stop();
+    }
+  }, [bootNetworkError, authUser]);
 
   useEffect(() => {
     const unsubUpdate = subscribeSessionUpdated((session) => {
@@ -179,35 +279,6 @@ export default function App() {
       unsubInvalid();
     };
   }, [clearAuthState]);
-
-  useEffect(() => {
-    const onOnline = () => {
-      if (bootNetworkError && !authUser) {
-        setAuthChecking(true);
-        attemptBootRestore();
-      } else if (authUser) {
-        ensureFreshAccessToken().catch(() => undefined);
-      }
-    };
-    const onWake = () => {
-      if (document.visibilityState === 'visible' && authUser) {
-        ensureFreshAccessToken().catch(() => undefined);
-      }
-    };
-    const onFocus = () => {
-      if (authUser) {
-        ensureFreshAccessToken().catch(() => undefined);
-      }
-    };
-    window.addEventListener('online', onOnline);
-    document.addEventListener('visibilitychange', onWake);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      document.removeEventListener('visibilitychange', onWake);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [authUser, bootNetworkError, attemptBootRestore]);
 
   const handleSignOut = useCallback(async () => {
     clearAuthState();
@@ -232,9 +303,18 @@ export default function App() {
     }
   }, [authUser, settings.theme]);
 
-  // Sync active conversation ID in URL hash
+  // Sync active conversation ID in URL hash and sessionStorage
   useEffect(() => {
     if (!authUser) return;
+    try {
+      if (activeConversationId) {
+        sessionStorage.setItem('nova_active_conv_id', activeConversationId);
+      } else {
+        sessionStorage.removeItem('nova_active_conv_id');
+      }
+    } catch {
+      // Ignore
+    }
     if (activeConversationId) {
       window.history.replaceState(null, '', `#c=${activeConversationId}`);
     } else if (window.location.hash) {
@@ -245,7 +325,10 @@ export default function App() {
   const loadSettingsAndCapabilities = useCallback(async () => {
     if (!authUser) return;
     try {
-      const [sRes, pRes] = await Promise.all([apiFetch('/api/settings'), apiFetch('/api/providers')]);
+      const [sRes, pRes] = await Promise.all([
+        apiFetch('/api/settings', { timeoutMs: 8000 }),
+        apiFetch('/api/providers', { timeoutMs: 8000 }),
+      ]);
       if (sRes.ok) {
         const s = (await sRes.json()) as NovaSettings;
         setSettings(s);
@@ -259,7 +342,7 @@ export default function App() {
         }
       }
     } catch {
-      // Offline or boot
+      bgReconnRef.current?.start('Reconnecting to sync settings…');
     }
   }, [authUser]);
 
@@ -268,12 +351,12 @@ export default function App() {
       if (!authUser) return;
       try {
         const url = q ? `/api/conversations?q=${encodeURIComponent(q)}` : '/api/conversations';
-        const res = await apiFetch(url);
+        const res = await apiFetch(url, { timeoutMs: 8000 });
         if (res.ok) {
           setConversations((await res.json()) as ConversationItem[]);
         }
       } catch {
-        // Ignore
+        bgReconnRef.current?.start('Connection interrupted. Syncing conversations…');
       }
     },
     [authUser]
@@ -282,7 +365,7 @@ export default function App() {
   const loadProjects = useCallback(async () => {
     if (!authUser) return;
     try {
-      const res = await apiFetch('/api/projects');
+      const res = await apiFetch('/api/projects', { timeoutMs: 8000 });
       if (res.ok) setProjects((await res.json()) as ProjectItem[]);
     } catch {
       // Ignore
@@ -292,7 +375,7 @@ export default function App() {
   const loadMemories = useCallback(async () => {
     if (!authUser) return;
     try {
-      const res = await apiFetch('/api/memories');
+      const res = await apiFetch('/api/memories', { timeoutMs: 8000 });
       if (res.ok) setMemories((await res.json()) as MemoryItem[]);
     } catch {
       // Ignore
@@ -303,24 +386,105 @@ export default function App() {
     async (convId: string) => {
       if (!authUser) return;
       try {
-        const res = await apiFetch(`/api/conversations/${convId}`);
-        if (!res.ok) {
+        const res = await apiFetch(`/api/conversations/${convId}`, { timeoutMs: 8000 });
+        if (res.status === 404) {
           setActiveConversationId(null);
           setMessages([]);
+          return;
+        }
+        if (!res.ok) {
+          bgReconnRef.current?.start('Unable to sync conversation. Retrying…');
           return;
         }
         const data = (await res.json()) as {
           conversation: ConversationItem;
           messages: MessageItem[];
         };
-        setMessages(data.messages);
+        setMessages((prev) => {
+          // Preserve any optimistic unsent user message for this conversation if not yet persisted
+          const optimistic = prev.filter(
+            (m) =>
+              m.id.startsWith('optimistic-') &&
+              !data.messages.some((persisted) => persisted.content === m.content && persisted.role === 'user')
+          );
+          return optimistic.length > 0 ? [...data.messages, ...optimistic] : data.messages;
+        });
         setActiveProjectId(data.conversation.projectId);
       } catch {
-        // Ignore
+        // Keep existing cached messages and trigger background recovery
+        bgReconnRef.current?.start('Connection interrupted. Waiting to resync…');
       }
     },
     [authUser]
   );
+
+  // Non-blocking background reconnection manager for authenticated sessions
+  useEffect(() => {
+    if (!authUser) {
+      bgReconnRef.current?.destroy();
+      bgReconnRef.current = null;
+      return;
+    }
+
+    const manager = new ReconnectionManager({
+      onAttempt: async () => {
+        const healthy = await probeServerHealth(5000);
+        if (!healthy) return false;
+        const token = await ensureFreshAccessToken();
+        if (!token) return false;
+        await Promise.all([
+          loadSettingsAndCapabilities(),
+          loadConversations(searchQuery),
+          activeConversationId ? loadConversationMessages(activeConversationId) : Promise.resolve(),
+        ]);
+        return true;
+      },
+      onStateChange: setBgConn,
+      backoff: { baseMs: 1000, maxMs: 25_000, factor: 2, jitterRatio: 0.25 },
+      errorThresholdAttempts: 3,
+    });
+    bgReconnRef.current = manager;
+
+    if (!isOnline) {
+      manager.start('Offline — viewing cached history');
+    }
+
+    const onWake = () => {
+      if (document.visibilityState === 'visible') {
+        ensureFreshAccessToken().catch(() => {
+          manager.start('Refreshing session…');
+        });
+      }
+    };
+    const onOnline = () => {
+      manager.retryNow();
+    };
+    const onOffline = () => {
+      manager.start('Offline — viewing cached history');
+    };
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      manager.destroy();
+      bgReconnRef.current = null;
+    };
+  }, [
+    authUser,
+    isOnline,
+    searchQuery,
+    activeConversationId,
+    loadSettingsAndCapabilities,
+    loadConversations,
+    loadConversationMessages,
+  ]);
 
   useEffect(() => {
     if (!authUser) return;
@@ -417,6 +581,8 @@ export default function App() {
 
   const streamRequest = async (payload: {
     conversationId?: string | null;
+    clientConversationId?: string;
+    clientMessageId?: string;
     content?: string;
     attachmentIds?: string[];
     editMessageId?: string;
@@ -430,11 +596,25 @@ export default function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    let resolvedConvId = payload.conversationId ?? activeConversationId;
+    let resolvedConvId = payload.conversationId ?? payload.clientConversationId ?? activeConversationId;
     let accumulatedText = '';
     let latestGrounding: GroundingSource[] = [];
+    let receivedDone = false;
+    let streamIdleTimer: number | null = null;
+    let timedOut = false;
+
+    const resetIdleWatchdog = () => {
+      if (streamIdleTimer !== null) {
+        window.clearTimeout(streamIdleTimer);
+      }
+      streamIdleTimer = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 45_000);
+    };
 
     try {
+      resetIdleWatchdog();
       const res = await apiFetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -454,6 +634,7 @@ export default function App() {
       let buffer = '';
 
       while (true) {
+        resetIdleWatchdog();
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -485,6 +666,9 @@ export default function App() {
               if (parsed.userMessage) {
                 setMessages((prev) => {
                   const filtered = prev.filter((m) => !m.id.startsWith('optimistic-'));
+                  if (filtered.some((m) => m.id === parsed.userMessage!.id)) {
+                    return filtered;
+                  }
                   return [...filtered, parsed.userMessage!];
                 });
               }
@@ -497,8 +681,15 @@ export default function App() {
             } else if (parsed.type === 'grounding' && parsed.sources) {
               latestGrounding = parsed.sources;
             } else if (parsed.type === 'done' && parsed.assistantMessage) {
-              setMessages((prev) => [...prev, parsed.assistantMessage!]);
+              receivedDone = true;
+              setMessages((prev) => {
+                if (prev.some((m) => m.id === parsed.assistantMessage!.id)) {
+                  return prev;
+                }
+                return [...prev, parsed.assistantMessage!];
+              });
               setStreamingText('');
+              bgReconnRef.current?.stop();
               loadConversations(searchQuery);
               loadMemories();
             } else if (parsed.type === 'error') {
@@ -509,8 +700,27 @@ export default function App() {
           }
         }
       }
+
+      if (!receivedDone && accumulatedText.trim() && resolvedConvId) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `partial-${Date.now()}`,
+            conversationId: resolvedConvId!,
+            role: 'assistant',
+            content: accumulatedText,
+            attachments: [],
+            providerId: null,
+            modelId: null,
+            grounding: latestGrounding,
+            generatedImages: [],
+            createdAt: Date.now(),
+          },
+        ]);
+        setErrorBanner('Response stream ended early. You can tap Retry to continue.');
+      }
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (err instanceof DOMException && err.name === 'AbortError' && !timedOut) {
         if (accumulatedText.trim() && resolvedConvId) {
           setMessages((prev) => [
             ...prev,
@@ -529,11 +739,36 @@ export default function App() {
           ]);
         }
       } else {
+        if (accumulatedText.trim() && resolvedConvId) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `interrupted-${Date.now()}`,
+              conversationId: resolvedConvId!,
+              role: 'assistant',
+              content: accumulatedText,
+              attachments: [],
+              providerId: null,
+              modelId: null,
+              grounding: latestGrounding,
+              generatedImages: [],
+              createdAt: Date.now(),
+            },
+          ]);
+        }
         setErrorBanner(
-          err instanceof Error ? err.message : 'Connection interrupted while streaming response.'
+          timedOut
+            ? 'Response timed out due to a stalled connection. Tap Retry to resume.'
+            : err instanceof Error
+              ? err.message
+              : 'Connection interrupted while streaming response.'
         );
+        bgReconnRef.current?.start('Connection interrupted during response.');
       }
     } finally {
+      if (streamIdleTimer !== null) {
+        window.clearTimeout(streamIdleTimer);
+      }
       setIsStreaming(false);
       setStreamingText('');
       abortControllerRef.current = null;
@@ -546,9 +781,14 @@ export default function App() {
     const attIds = pendingAttachments.map((a) => a.id);
     if (!text && attIds.length === 0) return;
 
+    const optimisticId = `optimistic-${Date.now()}`;
+    const clientConversationId = activeConversationId || crypto.randomUUID();
+    const clientMessageId = crypto.randomUUID();
+    pendingSendIdsRef.current.set(optimisticId, { clientConversationId, clientMessageId });
+
     const optimisticUser: MessageItem = {
-      id: `optimistic-${Date.now()}`,
-      conversationId: activeConversationId || 'pending',
+      id: optimisticId,
+      conversationId: clientConversationId,
       role: 'user',
       content: text || 'Analyze the attached file(s).',
       attachments: pendingAttachments,
@@ -566,6 +806,8 @@ export default function App() {
 
     await streamRequest({
       conversationId: activeConversationId,
+      clientConversationId,
+      clientMessageId,
       content: text,
       attachmentIds: attIds,
     });
@@ -601,11 +843,19 @@ export default function App() {
   };
 
   const handleRetryLast = async () => {
-    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-    if (!lastUser) return;
+    const lastUserIdx = [...messages].reverse().findIndex((m) => m.role === 'user');
+    if (lastUserIdx === -1) return;
+    const actualIdx = messages.length - 1 - lastUserIdx;
+    const lastUser = messages[actualIdx];
     setErrorBanner(null);
+    // Remove any trailing interrupted/partial assistant messages before retrying
+    setMessages((prev) => prev.slice(0, actualIdx + 1));
+
+    const tracked = pendingSendIdsRef.current.get(lastUser.id);
     await streamRequest({
       conversationId: activeConversationId,
+      clientConversationId: tracked?.clientConversationId,
+      clientMessageId: tracked?.clientMessageId,
       content: lastUser.content,
       attachmentIds: lastUser.attachments.map((a) => a.id),
       editMessageId: lastUser.id.startsWith('optimistic-') ? undefined : lastUser.id,
@@ -662,6 +912,22 @@ export default function App() {
   }
 
   if (bootNetworkError && !authUser) {
+    const isOfflineState = !isOnline || bootConn.status === 'offline';
+    const isRepeatedFailure = bootConn.status === 'error';
+    const statusTitle = isOfflineState
+      ? 'You’re offline'
+      : bootConn.status === 'reconnecting'
+        ? 'Reconnecting…'
+        : 'Connection delayed';
+    const statusDetail = isOfflineState
+      ? 'Waiting for your internet connection to restore your session without signing you out.'
+      : isRepeatedFailure
+        ? bootConn.lastError ||
+          'Still unable to reach NOVA servers. Retrying automatically with backoff while preserving your session.'
+        : bootConn.attempt > 1
+          ? `Restoring your session automatically (attempt ${bootConn.attempt})…`
+          : 'Waiting for connection to restore your session without signing you out.';
+
     return (
       <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full nova-atmosphere-dark text-white flex flex-col items-center justify-center p-6">
         <div
@@ -669,19 +935,21 @@ export default function App() {
           className="nova-diagonal-sheen pointer-events-none fixed -top-1/4 -left-1/4 w-[140vw] h-[75vh] bg-[linear-gradient(135deg,rgba(147,197,253,0.3)_0%,rgba(96,165,250,0.26)_28%,rgba(59,130,246,0.16)_54%,transparent_80%)] blur-3xl"
         />
         <div className="relative z-10 rounded-[50px] liquid-glass px-8 py-7 max-w-sm w-full text-center space-y-4">
-          <p className="font-display text-lg font-semibold">Reconnecting...</p>
-          <p className="text-xs text-slate-300">
-            Waiting for connection to restore your session without signing you out.
-          </p>
+          <div className="flex items-center justify-center gap-2">
+            {bootConn.status === 'reconnecting' && (
+              <Loader2 className="w-4 h-4 text-blue-300 animate-spin shrink-0" />
+            )}
+            <p className="font-display text-lg font-semibold">{statusTitle}</p>
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed">{statusDetail}</p>
           <button
             type="button"
             onClick={() => {
-              setAuthChecking(true);
-              attemptBootRestore();
+              bootReconnRef.current?.retryNow();
             }}
-            className="min-h-[44px] px-6 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer"
+            className="min-h-[44px] px-6 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer transition-colors"
           >
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className={`w-4 h-4 ${bootConn.status === 'reconnecting' ? 'animate-spin' : ''}`} />
             <span>Retry connection</span>
           </button>
         </div>
@@ -1067,7 +1335,10 @@ export default function App() {
               }
             }}
             onStop={handleStop}
-            onOpenVoice={() => setVoiceOpen(true)}
+            onOpenVoice={() => {
+              unlockVoiceOutputContext();
+              setVoiceOpen(true);
+            }}
             onQuickImagePrompt={() => {
               setCreateInitialPrompt(composerText.trim());
               setActiveView('create');
@@ -1078,10 +1349,30 @@ export default function App() {
         )}
       </div>
 
-      {/* Offline Resilience Banner */}
-      {!isOnline && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-2 rounded-[50px] liquid-glass bg-amber-500/90 text-slate-950 text-xs font-medium">
-          Offline — viewing cached history
+      {/* Non-blocking Connection Recovery & Offline Banner */}
+      {(!isOnline || bgConn.status !== 'connected') && (
+        <div className="fixed top-[max(14px,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-[50px] liquid-glass text-xs font-medium inline-flex items-center gap-2.5 shadow-lg">
+          {!isOnline || bgConn.status === 'offline' ? (
+            <span className="text-amber-300">Offline — viewing cached history</span>
+          ) : bgConn.status === 'reconnecting' ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 text-blue-300 animate-spin shrink-0" />
+              <span className="text-blue-100">
+                Reconnecting{bgConn.attempt > 1 ? ` (${bgConn.attempt})` : '…'}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-rose-200">Connection interrupted</span>
+              <button
+                type="button"
+                onClick={() => bgReconnRef.current?.retryNow()}
+                className="px-2.5 py-0.5 rounded-[50px] bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-medium cursor-pointer"
+              >
+                Retry
+              </button>
+            </>
+          )}
         </div>
       )}
 

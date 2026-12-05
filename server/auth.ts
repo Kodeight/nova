@@ -6,6 +6,7 @@ import {
   findSessionById,
   findUserByEmail,
   findUserById,
+  getOrCreateSigningSecret,
   getRawSessionForRefresh,
   revokeSessionById,
   rotateSessionRefreshToken,
@@ -26,7 +27,7 @@ const graceRotatedSecrets = new Map<string, { secret: string; expiresAt: number 
 const TOKEN_SIGNING_SECRET =
   process.env.SESSION_SECRET?.trim() ||
   process.env.JWT_SECRET?.trim() ||
-  crypto.randomBytes(32).toString('hex');
+  getOrCreateSigningSecret();
 
 export interface PublicUser {
   id: string;
