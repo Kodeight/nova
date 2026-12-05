@@ -14,7 +14,6 @@ import {
   Play,
   Plus,
   Square,
-  Trash2,
   X,
 } from 'lucide-react';
 import { formatMmSs, useVoiceRecorder } from '../hooks/useVoiceRecorder';
@@ -66,6 +65,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const previewAudioRef = useRef<HTMLAudioElement>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const triggeredByHoldRef = useRef<boolean>(false);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [reviewPlaying, setReviewPlaying] = useState(false);
@@ -81,7 +82,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const sendBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const stopBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const cancelRecBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
-  const stopRecBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const sendRecBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const playPreviewBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
 
@@ -101,6 +101,15 @@ export const Composer: React.FC<ComposerProps> = ({
     window.addEventListener('click', handleClick);
     return () => window.removeEventListener('click', handleClick);
   }, [menuOpen]);
+
+  // Cleanup hold timer on unmount
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+      }
+    };
+  }, []);
 
   // Reset preview audio state when leaving review
   useEffect(() => {
@@ -132,6 +141,43 @@ export const Composer: React.FC<ComposerProps> = ({
       e.preventDefault();
       onUploadFiles(files);
     }
+  };
+
+  const triggerStartRecording = () => {
+    if (disabled || uploading || recorder.status !== 'idle') return;
+    setMenuOpen(false);
+    // Dismiss mobile keyboard smoothly before morphing into recording bar
+    textareaRef.current?.blur();
+    void recorder.startRecording();
+  };
+
+  const handleMicPointerDown = () => {
+    if (disabled || uploading || recorder.status !== 'idle') return;
+    triggeredByHoldRef.current = false;
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+    }
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      triggeredByHoldRef.current = true;
+      triggerStartRecording();
+    }, 240);
+  };
+
+  const clearMicHoldTimer = () => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  };
+
+  const handleMicClick = () => {
+    clearMicHoldTimer();
+    if (triggeredByHoldRef.current) {
+      triggeredByHoldRef.current = false;
+      return;
+    }
+    triggerStartRecording();
   };
 
   const handleSendRecordedVoice = async () => {
@@ -173,7 +219,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const reviewPct = Math.min(100, Math.max(0, (reviewTime / reviewTotalSec) * 100));
 
   return (
-    <div className="w-full max-w-3xl mx-auto pl-[max(12px,env(safe-area-inset-left))] pr-[max(12px,env(safe-area-inset-right))] sm:px-4 pb-[max(14px,calc(env(safe-area-inset-bottom)+6px))] pt-2 relative z-20 shrink-0">
+    <div className="w-full max-w-3xl mx-auto pl-[max(14px,env(safe-area-inset-left))] pr-[max(14px,env(safe-area-inset-right))] sm:px-6 pb-[max(16px,calc(env(safe-area-inset-bottom)+8px))] pt-2 relative z-20 shrink-0">
       {/* Inline Voice Permission / Mic Error Pill */}
       {recorder.error && (
         <div
@@ -198,8 +244,10 @@ export const Composer: React.FC<ComposerProps> = ({
           {attachments.map((att) => (
             <div
               key={att.id}
-              className={`group relative flex items-center gap-2.5 pr-3 pl-2 py-1.5 rounded-[50px] liquid-glass-subtle max-w-[240px] ${
-                isLight ? 'text-slate-800' : 'text-slate-100'
+              className={`group relative flex items-center gap-2.5 pr-3 pl-2 py-1.5 rounded-2xl max-w-[240px] ${
+                isLight
+                  ? 'bg-white/85 border border-slate-200 text-slate-800'
+                  : 'bg-[#1C202E] border border-white/[0.08] text-slate-100'
               }`}
             >
               {att.previewUrl ? (
@@ -233,8 +281,10 @@ export const Composer: React.FC<ComposerProps> = ({
 
           {uploading && (
             <div
-              className={`flex items-center gap-2.5 px-4 py-2 rounded-[50px] liquid-glass-subtle text-xs ${
-                isLight ? 'text-slate-600' : 'text-slate-300'
+              className={`flex items-center gap-2.5 px-4 py-2 rounded-2xl text-xs ${
+                isLight
+                  ? 'bg-white/85 border border-slate-200 text-slate-600'
+                  : 'bg-[#1C202E] border border-white/[0.08] text-slate-300'
               }`}
             >
               <div className="w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
@@ -296,8 +346,10 @@ export const Composer: React.FC<ComposerProps> = ({
         {menuOpen && !isRecordingFlow && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`absolute bottom-full left-0 mb-2.5 w-64 rounded-[36px] liquid-glass p-2 z-30 ${
-              isLight ? 'text-slate-800' : 'text-slate-100'
+            className={`absolute bottom-full left-0 mb-2.5 w-64 rounded-2xl p-2 z-30 shadow-2xl ${
+              isLight
+                ? 'bg-white/95 border border-slate-200 text-slate-800 backdrop-blur-2xl'
+                : 'bg-[#13161F]/95 border border-white/12 text-slate-100 backdrop-blur-2xl'
             }`}
           >
             <button
@@ -306,7 +358,9 @@ export const Composer: React.FC<ComposerProps> = ({
                 setMenuOpen(false);
                 fileInputRef.current?.click();
               }}
-              className="w-full min-h-[44px] flex items-center gap-3 px-4 rounded-[50px] text-sm hover:bg-white/8 transition-colors text-left cursor-pointer"
+              className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 rounded-xl text-sm transition-colors text-left cursor-pointer ${
+                isLight ? 'hover:bg-slate-100' : 'hover:bg-white/8'
+              }`}
             >
               <Paperclip className="w-4 h-4 text-blue-400 shrink-0" />
               <span>Upload files & archives</span>
@@ -317,7 +371,9 @@ export const Composer: React.FC<ComposerProps> = ({
                 setMenuOpen(false);
                 cameraInputRef.current?.click();
               }}
-              className="w-full min-h-[44px] flex items-center gap-3 px-4 rounded-[50px] text-sm hover:bg-white/8 transition-colors text-left cursor-pointer"
+              className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 rounded-xl text-sm transition-colors text-left cursor-pointer ${
+                isLight ? 'hover:bg-slate-100' : 'hover:bg-white/8'
+              }`}
             >
               <Camera className="w-4 h-4 text-sky-400 shrink-0" />
               <span>Photos & camera</span>
@@ -328,7 +384,9 @@ export const Composer: React.FC<ComposerProps> = ({
                 setMenuOpen(false);
                 onQuickImagePrompt();
               }}
-              className="w-full min-h-[44px] flex items-center gap-3 px-4 rounded-[50px] text-sm hover:bg-white/8 transition-colors text-left cursor-pointer"
+              className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 rounded-xl text-sm transition-colors text-left cursor-pointer ${
+                isLight ? 'hover:bg-slate-100' : 'hover:bg-white/8'
+              }`}
             >
               <ImageIcon className="w-4 h-4 text-indigo-400 shrink-0" />
               <span>Generate image</span>
@@ -342,106 +400,95 @@ export const Composer: React.FC<ComposerProps> = ({
           className={`w-full transition-shadow ${
             isLight
               ? 'shadow-[0_6px_18px_rgba(15,23,42,0.07)]'
-              : 'shadow-[0_8px_22px_rgba(0,0,0,0.24)]'
+              : 'shadow-[0_10px_28px_rgba(0,0,0,0.34)]'
           }`}
         >
           {recorder.status === 'requesting' && (
-            <div className="flex items-center justify-between gap-2 pl-3 pr-2.5 py-1.5 min-h-[54px]">
-              <div className="flex items-center gap-2.5 pl-2">
-                <Loader2 className="w-4 h-4 text-blue-400 animate-spin shrink-0" />
-                <span className={`text-sm ${isLight ? 'text-slate-700' : 'text-slate-200'}`}>
-                  Requesting microphone...
-                </span>
-              </div>
-              <button
-                ref={cancelRecBtnRef}
-                type="button"
-                onClick={recorder.cancel}
-                className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full cursor-pointer ${
-                  isLight ? 'text-slate-600 hover:bg-black/5' : 'text-slate-300 hover:bg-white/10'
-                }`}
-                aria-label="Cancel voice recording"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          {recorder.status === 'recording' && (
             <div className="flex items-center justify-between gap-2 pl-2.5 pr-2.5 py-1.5 min-h-[54px]">
-              {/* Cancel Recording */}
               <button
                 ref={cancelRecBtnRef}
                 type="button"
                 onClick={recorder.cancel}
                 className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full shrink-0 cursor-pointer ${
-                  isLight
-                    ? 'text-slate-600 hover:text-[#DC2626] hover:bg-[#DC2626]/10'
-                    : 'text-slate-300 hover:text-[#EF4444] hover:bg-[#DC2626]/15'
+                  isLight ? 'text-slate-600 hover:bg-black/5' : 'text-slate-300 hover:bg-white/10'
                 }`}
-                aria-label="Cancel recording"
+                aria-label="Cancel voice recording"
+              >
+                <X className="w-[18px] h-[18px]" />
+              </button>
+              <div className="flex items-center gap-2.5">
+                <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+                <span className={`text-sm ${isLight ? 'text-slate-700' : 'text-slate-200'}`}>
+                  Starting microphone...
+                </span>
+              </div>
+              <div className="w-[42px] shrink-0" />
+            </div>
+          )}
+
+          {recorder.status === 'recording' && (
+            <div className="flex items-center justify-between gap-2 pl-2.5 pr-2.5 py-1.5 min-h-[54px]">
+              {/* Left of Waveform: Cancel / Discard (X) */}
+              <button
+                ref={cancelRecBtnRef}
+                type="button"
+                onClick={recorder.cancel}
+                className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full shrink-0 cursor-pointer transition-colors ${
+                  isLight
+                    ? 'bg-slate-900/6 text-slate-700 hover:text-[#DC2626] hover:bg-[#DC2626]/10'
+                    : 'bg-white/[0.07] text-slate-200 hover:text-[#EF4444] hover:bg-[#DC2626]/15'
+                }`}
+                aria-label="Cancel and discard voice recording"
                 title="Discard recording"
               >
-                <Trash2 className="w-[18px] h-[18px]" />
+                <X className="w-[18px] h-[18px]" />
               </button>
 
-              {/* Live Indicator + Audio Waveform + Timer */}
-              <div className="flex-1 min-w-0 flex items-center gap-3 px-1">
+              {/* Active Pulsing Red Mic Indicator + Live Audio Waveform + Live Timer */}
+              <div className="flex-1 min-w-0 flex items-center gap-2.5 sm:gap-3 px-1">
                 <span
-                  aria-hidden="true"
-                  className="w-2.5 h-2.5 rounded-full bg-[#EF4444] animate-pulse shrink-0 shadow-[0_0_8px_rgba(239,68,68,0.8)]"
-                />
+                  aria-label="Recording active"
+                  className="w-8 h-8 rounded-full bg-[#EF4444]/16 ring-1 ring-[#EF4444]/45 flex items-center justify-center shrink-0 shadow-[0_0_12px_rgba(239,68,68,0.35)]"
+                >
+                  <Mic className="w-4 h-4 text-[#EF4444] animate-pulse" />
+                </span>
+
                 <div
                   aria-hidden="true"
-                  className="flex-1 flex items-center justify-center gap-[3px] h-7 overflow-hidden"
+                  className="flex-1 flex items-center justify-center gap-[2.5px] sm:gap-[3px] h-7 overflow-hidden"
                 >
                   {recorder.levels.map((lvl, idx) => (
                     <span
                       key={idx}
-                      className={`w-[3px] rounded-full transition-[height] duration-75 ${
-                        isLight ? 'bg-blue-600/80' : 'bg-blue-300/90'
+                      className={`w-[2.5px] sm:w-[3px] rounded-full transition-[height] duration-75 ${
+                        isLight ? 'bg-blue-600/85' : 'bg-sky-300/90'
                       }`}
-                      style={{ height: `${Math.round(lvl * 24)}px` }}
+                      style={{ height: `${Math.max(4, Math.round(lvl * 24))}px` }}
                     />
                   ))}
                 </div>
+
                 <span
-                  className={`text-xs font-medium tabular-nums shrink-0 ${
-                    isLight ? 'text-slate-700' : 'text-slate-200'
+                  className={`text-xs font-mono font-medium tabular-nums shrink-0 pr-0.5 ${
+                    isLight ? 'text-slate-700' : 'text-slate-100'
                   }`}
                 >
                   {formatMmSs(recorder.durationSec)}
                 </span>
               </div>
 
-              {/* Stop for Review + Direct Send */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  ref={stopRecBtnRef}
-                  type="button"
-                  onClick={recorder.stopForReview}
-                  className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full cursor-pointer ${
-                    isLight
-                      ? 'bg-slate-900/10 text-slate-800 hover:bg-slate-900/15'
-                      : 'bg-white/12 text-white hover:bg-white/20'
-                  }`}
-                  aria-label="Stop recording to review"
-                  title="Stop & review"
-                >
-                  <Square className="w-4 h-4 fill-current" />
-                </button>
-                <button
-                  ref={sendRecBtnRef}
-                  type="button"
-                  onClick={handleSendRecordedVoice}
-                  disabled={disabled}
-                  className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/30 cursor-pointer disabled:opacity-50"
-                  aria-label="Send voice message"
-                  title="Send voice message"
-                >
-                  <ArrowUp className="w-5 h-5" />
-                </button>
-              </div>
+              {/* Right of Waveform: Attach & Send Immediately */}
+              <button
+                ref={sendRecBtnRef}
+                type="button"
+                onClick={handleSendRecordedVoice}
+                disabled={disabled}
+                className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/30 shrink-0 cursor-pointer disabled:opacity-50"
+                aria-label="Send voice message"
+                title="Send voice message"
+              >
+                <ArrowUp className="w-5 h-5" />
+              </button>
             </div>
           )}
 
@@ -454,13 +501,13 @@ export const Composer: React.FC<ComposerProps> = ({
                 onClick={recorder.cancel}
                 className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full shrink-0 cursor-pointer ${
                   isLight
-                    ? 'text-slate-600 hover:text-[#DC2626] hover:bg-[#DC2626]/10'
-                    : 'text-slate-300 hover:text-[#EF4444] hover:bg-[#DC2626]/15'
+                    ? 'bg-slate-900/6 text-slate-700 hover:text-[#DC2626] hover:bg-[#DC2626]/10'
+                    : 'bg-white/[0.07] text-slate-200 hover:text-[#EF4444] hover:bg-[#DC2626]/15'
                 }`}
                 aria-label="Discard voice message"
                 title="Discard"
               >
-                <Trash2 className="w-[18px] h-[18px]" />
+                <X className="w-[18px] h-[18px]" />
               </button>
 
               {/* Play / Pause & Progress */}
@@ -497,7 +544,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 </div>
 
                 <span
-                  className={`text-xs font-medium tabular-nums shrink-0 ${
+                  className={`text-xs font-mono font-medium tabular-nums shrink-0 ${
                     isLight ? 'text-slate-700' : 'text-slate-200'
                   }`}
                 >
@@ -522,7 +569,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
           {recorder.status === 'sending' && (
             <div className="flex items-center justify-center gap-2.5 px-4 py-1.5 min-h-[54px]">
-              <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
+              <Loader2 className="w-4 h-4 text-sky-400 animate-spin" />
               <span className={`text-sm ${isLight ? 'text-slate-700' : 'text-slate-200'}`}>
                 Sending voice message...
               </span>
@@ -569,7 +616,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 }`}
               />
 
-              {/* Right: Dynamic ChatGPT-Style Voice Action Slot (Zero layout jump, mutually exclusive voice buttons) */}
+              {/* Right: Primary Microphone Entry + Send / Live Voice Action */}
               <div className="flex items-center gap-1.5 shrink-0 pb-[1px] min-h-[42px]">
                 {isStreaming ? (
                   <button
@@ -582,13 +629,16 @@ export const Composer: React.FC<ComposerProps> = ({
                   >
                     <Square className="w-4 h-4 fill-current" />
                   </button>
-                ) : hasText ? (
+                ) : hasText || attachments.length > 0 ? (
                   <>
-                    {/* Text entered: Voice message button replaces Voice chat */}
                     <button
                       ref={voiceMsgBtnRef}
                       type="button"
-                      onClick={recorder.startRecording}
+                      onPointerDown={handleMicPointerDown}
+                      onPointerUp={clearMicHoldTimer}
+                      onPointerCancel={clearMicHoldTimer}
+                      onPointerLeave={clearMicHoldTimer}
+                      onClick={handleMicClick}
                       disabled={disabled || uploading}
                       className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
                         isLight
@@ -596,7 +646,7 @@ export const Composer: React.FC<ComposerProps> = ({
                           : 'text-slate-200 hover:text-white hover:bg-white/10'
                       }`}
                       aria-label="Record voice message"
-                      title="Record voice message"
+                      title="Tap or hold to record voice"
                     >
                       <Mic className="w-[19px] h-[19px]" />
                     </button>
@@ -612,47 +662,39 @@ export const Composer: React.FC<ComposerProps> = ({
                       <ArrowUp className="w-5 h-5" />
                     </button>
                   </>
-                ) : attachments.length > 0 ? (
+                ) : (
                   <>
-                    {/* Attachments without text: keep Voice chat + Send (never show both voice buttons together) */}
+                    {/* Empty input: Microphone is the primary voice input trigger; live voice chat stays accessible alongside */}
                     <button
                       ref={voiceChatBtnRef}
                       type="button"
                       onClick={onOpenVoice}
                       className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                         isLight
-                          ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/6'
-                          : 'text-slate-200 hover:text-white hover:bg-white/10'
+                          ? 'text-slate-600 hover:text-slate-950 hover:bg-slate-900/6'
+                          : 'text-slate-300 hover:text-white hover:bg-white/10'
                       }`}
-                      aria-label="Start voice chat"
-                      title="Voice chat"
+                      aria-label="Start live voice conversation"
+                      title="Live voice conversation"
                     >
                       <AudioLines className="w-[19px] h-[19px]" />
                     </button>
                     <button
-                      ref={sendBtnRef}
+                      ref={voiceMsgBtnRef}
                       type="button"
-                      onClick={onSend}
-                      disabled={!canSend}
+                      onPointerDown={handleMicPointerDown}
+                      onPointerUp={clearMicHoldTimer}
+                      onPointerCancel={clearMicHoldTimer}
+                      onPointerLeave={clearMicHoldTimer}
+                      onClick={handleMicClick}
+                      disabled={disabled || uploading}
                       className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer shadow-md shadow-blue-600/30 disabled:opacity-45"
-                      aria-label="Send message"
-                      title="Send"
+                      aria-label="Record voice message"
+                      title="Tap or hold to record voice"
                     >
-                      <ArrowUp className="w-5 h-5" />
+                      <Mic className="w-5 h-5" />
                     </button>
                   </>
-                ) : (
-                  /* Empty input: Voice chat button ONLY */
-                  <button
-                    ref={voiceChatBtnRef}
-                    type="button"
-                    onClick={onOpenVoice}
-                    className="min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer shadow-md shadow-blue-600/30"
-                    aria-label="Start voice chat"
-                    title="Voice chat"
-                  >
-                    <AudioLines className="w-5 h-5" />
-                  </button>
                 )}
               </div>
             </div>

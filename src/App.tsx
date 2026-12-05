@@ -1046,7 +1046,7 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full bg-[#030408] text-white flex flex-col items-center justify-center p-6">
+      <div className="fixed inset-0 w-full bg-[#0B0D12] text-white flex flex-col items-center justify-center p-6">
         <div className="relative z-10 flex flex-col items-center gap-3">
           <Loader2 className="w-6 h-6 text-white/70 animate-spin" />
         </div>
@@ -1096,7 +1096,7 @@ export default function App() {
 
   return (
     <div
-      className={`fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full flex overflow-hidden ${atmosphereClass}`}
+      className={`fixed inset-0 w-full flex overflow-hidden ${atmosphereClass}`}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragging(true);
@@ -1183,8 +1183,8 @@ export default function App() {
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 h-full relative z-10">
         {/* Minimal Navigation Header (No separate Settings icon; Account access on mobile) */}
-        <header className="pt-[max(8px,env(safe-area-inset-top))] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shrink-0 relative z-30">
-          <div className="h-13 sm:h-14 px-3 sm:px-5 flex items-center justify-between gap-4">
+        <header className="pt-[max(10px,calc(env(safe-area-inset-top)+4px))] pb-1 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shrink-0 relative z-30">
+          <div className="min-h-[48px] sm:min-h-[52px] px-3.5 sm:px-6 flex items-center justify-between gap-3">
             {/* Left: Mobile drawer trigger / Desktop collapsed expand & quick new chat */}
             <div className="flex items-center gap-1.5 min-w-0">
               <button
@@ -1373,7 +1373,7 @@ export default function App() {
           )}
 
           {activeView === 'chat' && showEmptyHome && (
-            <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1.5rem,7dvh,4.5rem)] pb-2">
+            <div className="flex-1 flex flex-col justify-between max-w-3xl w-full mx-auto px-5 sm:px-6 pt-[clamp(1rem,4.5dvh,3.75rem)] pb-4">
               {/* Welcoming Greeting */}
               <div className="space-y-2 text-left max-w-xl">
                 <h1 className="font-display text-[clamp(1.75rem,4.5vw,2.35rem)] font-semibold tracking-tight text-balance leading-[1.15]">
@@ -1434,6 +1434,12 @@ export default function App() {
           )}
         </main>
 
+        {/* Persistent Bottom Theme Fade */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[calc(108px+env(safe-area-inset-bottom))] z-[15] nova-bottom-fade"
+        />
+
         {/* Bottom Pill-Shaped Capsule Composer */}
         {activeView === 'chat' && (
           <Composer
@@ -1462,9 +1468,17 @@ export default function App() {
                 const data = await res.json() as { files?: UploadedAttachment[]; error?: string };
                 if (res.ok && data.files && data.files.length > 0) {
                   const attIds = data.files.map((a) => a.id);
+                  const optimisticId = `optimistic-${Date.now()}`;
+                  const clientConversationId = activeConversationId || crypto.randomUUID();
+                  const clientMessageId = crypto.randomUUID();
+                  pendingSendIdsRef.current.set(optimisticId, {
+                    clientConversationId,
+                    clientMessageId,
+                  });
+
                   const optimisticUser: MessageItem = {
-                    id: `optimistic-${Date.now()}`,
-                    conversationId: activeConversationId || 'pending',
+                    id: optimisticId,
+                    conversationId: clientConversationId,
                     role: 'user',
                     content: caption.trim() || 'Voice message',
                     attachments: data.files,
@@ -1480,6 +1494,8 @@ export default function App() {
                   setActiveView('chat');
                   await streamRequest({
                     conversationId: activeConversationId,
+                    clientConversationId,
+                    clientMessageId,
                     content: caption.trim(),
                     attachmentIds: attIds,
                   });

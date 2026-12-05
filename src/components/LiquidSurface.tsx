@@ -154,7 +154,9 @@ export const NovaGlassBar: React.FC<NovaGlassBarProps> = ({
   if (reducedMotion) {
     return (
       <div
-        className={`rounded-[50px] liquid-glass ${className}`}
+        className={`rounded-[50px] ${
+          isLight ? 'liquid-glass' : 'bg-[#1C202E]/92 border border-white/[0.12] backdrop-blur-xl'
+        } ${className}`}
         style={{ touchAction: 'pan-y' }}
       >
         {children}
@@ -165,7 +167,7 @@ export const NovaGlassBar: React.FC<NovaGlassBarProps> = ({
   return (
     <LiquidGlass
       config={config}
-      className={`nova-ql-surface ${className}`}
+      className={`nova-ql-surface ${isLight ? '' : 'bg-[#1C202E]/78'} ${className}`}
       style={{ borderRadius, touchAction: 'pan-y' }}
     >
       {children}

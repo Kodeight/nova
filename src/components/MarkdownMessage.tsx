@@ -21,7 +21,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ className, children }) => {
 
   if (!isBlock) {
     return (
-      <code className="px-1.5 py-0.5 rounded-md bg-white/10 dark:bg-white/10 text-[0.875em] font-mono text-blue-200">
+      <code className="px-1.5 py-0.5 rounded-md bg-[#1C202E]/90 text-[0.86em] font-mono text-sky-200 border border-white/[0.06]">
         {children}
       </code>
     );
@@ -49,24 +49,24 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ className, children }) => {
   };
 
   return (
-    <div className="my-4 rounded-2xl overflow-hidden bg-[#0b0d12]/92 border border-white/10">
-      <div className="flex items-center justify-between px-4 py-2.5 bg-white/[0.04] border-b border-white/10 text-xs text-slate-400">
-        <span className="font-mono lowercase">{language || 'code'}</span>
+    <div className="my-4 rounded-2xl overflow-hidden bg-[#13161F] border border-white/[0.09] shadow-sm">
+      <div className="flex items-center justify-between px-4 py-2 bg-[#1C202E]/80 border-b border-white/[0.08] text-xs text-slate-400">
+        <span className="font-mono lowercase tracking-tight text-slate-300">{language || 'code'}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-slate-300 hover:text-white hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/8 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           aria-label="Copy code"
         >
           {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
-      <pre className="p-3.5 overflow-x-auto text-[13px] leading-relaxed font-mono text-slate-100 nova-scroll">
+      <pre className="p-4 overflow-x-auto text-[13px] leading-[1.6] font-mono text-slate-100 nova-scroll">
         {highlighted ? (
-          <code className="hljs" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          <code className="hljs font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
         ) : (
-          <code>{codeText}</code>
+          <code className="font-mono">{codeText}</code>
         )}
       </pre>
     </div>
@@ -103,14 +103,14 @@ export const MarkdownMessage: React.FC<{ content: string; isLight?: boolean }> =
                   href={safe}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-blue-400 hover:text-blue-300 underline underline-offset-3"
+                  className="text-sky-400 hover:text-sky-300 underline underline-offset-3"
                 >
                   {children}
                 </a>
               );
             },
             table: ({ children }) => (
-              <div className="overflow-x-auto my-3 nova-scroll">
+              <div className="overflow-x-auto my-3.5 rounded-xl border border-white/10 nova-scroll">
                 <table>{children}</table>
               </div>
             ),

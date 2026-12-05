@@ -55,10 +55,12 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
       : 'fixed top-[max(60px,calc(env(safe-area-inset-top)+54px))] right-3 w-[min(280px,calc(100vw-24px))] z-50 shadow-2xl';
 
   const surfaceClass = isLight
-    ? 'liquid-glass-subtle text-slate-950'
-    : 'bg-white/[0.08] backdrop-blur-2xl border border-white/20 shadow-[0_20px_45px_-10px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.45)] text-white';
-  const rowHover = isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/[0.10]';
-  const dividerClass = isLight ? 'border-slate-300/60' : 'border-white/[0.12]';
+    ? 'bg-white/95 backdrop-blur-2xl border border-slate-200/90 shadow-2xl text-slate-900'
+    : 'bg-[#13161F]/95 backdrop-blur-2xl border border-white/15 shadow-[0_20px_45px_-10px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.2)] text-white';
+  const rowHover = isLight ? 'hover:bg-slate-200/60' : 'hover:bg-white/[0.08]';
+  const dividerClass = isLight ? 'border-slate-200' : 'border-white/[0.10]';
+  const primaryText = isLight ? 'text-slate-900' : 'text-white';
+  const secondaryText = isLight ? 'text-slate-500' : 'text-slate-300';
 
   return (
     <div
@@ -77,8 +79,8 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
           <User className="w-[18px] h-[18px]" strokeWidth={1.75} />
         </div>
         <div className="min-w-0 flex-1 text-left">
-          <p className="text-sm font-medium truncate text-white text-left">{user.name}</p>
-          <p className="text-xs text-white truncate text-left">{user.email}</p>
+          <p className={`text-sm font-medium truncate text-left ${primaryText}`}>{user.name}</p>
+          <p className={`text-xs truncate text-left ${secondaryText}`}>{user.email}</p>
         </div>
       </div>
 
@@ -91,13 +93,13 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             onClose();
             onOpenSettings('account');
           }}
-          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left text-white ${rowHover}`}
+          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left ${primaryText} ${rowHover}`}
         >
           <span className="flex items-center gap-3 text-left">
-            <User className="w-4 h-4 text-white shrink-0" strokeWidth={1.75} />
-            <span className="text-white text-left">Account information</span>
+            <User className={`w-4 h-4 shrink-0 ${primaryText}`} strokeWidth={1.75} />
+            <span className={`text-left ${primaryText}`}>Account information</span>
           </span>
-          <ChevronRight className="w-4 h-4 text-white shrink-0" />
+          <ChevronRight className={`w-4 h-4 shrink-0 ${secondaryText}`} />
         </button>
 
         <button
@@ -107,13 +109,13 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             onClose();
             onOpenSettings('preferences');
           }}
-          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left text-white ${rowHover}`}
+          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left ${primaryText} ${rowHover}`}
         >
           <span className="flex items-center gap-3 text-left">
-            <Settings className="w-4 h-4 text-white shrink-0" strokeWidth={1.75} />
-            <span className="text-white text-left">Settings</span>
+            <Settings className={`w-4 h-4 shrink-0 ${primaryText}`} strokeWidth={1.75} />
+            <span className={`text-left ${primaryText}`}>Settings</span>
           </span>
-          <ChevronRight className="w-4 h-4 text-white shrink-0" />
+          <ChevronRight className={`w-4 h-4 shrink-0 ${secondaryText}`} />
         </button>
 
         <button
@@ -123,13 +125,13 @@ export const AccountMenu: React.FC<AccountMenuProps> = ({
             onClose();
             onOpenMemory();
           }}
-          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left text-white ${rowHover}`}
+          className={`w-full min-h-[42px] px-3 rounded-xl flex items-center justify-between gap-2.5 text-sm transition-colors cursor-pointer text-left ${primaryText} ${rowHover}`}
         >
           <span className="flex items-center gap-3 text-left">
-            <Brain className="w-4 h-4 text-white shrink-0" strokeWidth={1.75} />
-            <span className="text-white text-left">Memory & personalization</span>
+            <Brain className={`w-4 h-4 shrink-0 ${primaryText}`} strokeWidth={1.75} />
+            <span className={`text-left ${primaryText}`}>Memory & personalization</span>
           </span>
-          <ChevronRight className="w-4 h-4 text-white shrink-0" />
+          <ChevronRight className={`w-4 h-4 shrink-0 ${secondaryText}`} />
         </button>
       </div>
 

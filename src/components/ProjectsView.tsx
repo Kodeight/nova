@@ -94,7 +94,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const inputClass = 'w-full nova-input px-3.5 py-2.5 text-sm';
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-5 pb-[max(28px,calc(env(safe-area-inset-bottom)+16px))] space-y-6">
+    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-4 sm:pt-5 pb-[max(72px,calc(env(safe-area-inset-bottom)+52px))] space-y-6">
       <div className={`flex flex-wrap items-center justify-between gap-4 pb-4 border-b ${dividerClass}`}>
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight">Projects</h1>

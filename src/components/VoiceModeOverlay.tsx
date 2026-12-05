@@ -1555,7 +1555,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   return (
     <div
       onPointerDown={handleUnlockAudioTap}
-      className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] z-50 nova-atmosphere-dark flex flex-col justify-between pt-[max(14px,calc(env(safe-area-inset-top)+6px))] pb-[max(24px,calc(env(safe-area-inset-bottom)+8px))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))] overflow-hidden"
+      className="fixed inset-0 z-50 nova-atmosphere-dark flex flex-col justify-between pt-[max(14px,calc(env(safe-area-inset-top)+6px))] pb-[max(24px,calc(env(safe-area-inset-bottom)+8px))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))] overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Voice Conversation"

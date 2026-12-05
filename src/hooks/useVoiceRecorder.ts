@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 export type VoiceRecorderStatus = 'idle' | 'requesting' | 'recording' | 'review' | 'sending';
 
-const LEVEL_BAR_COUNT = 16;
+const LEVEL_BAR_COUNT = 22;
 const EMPTY_LEVELS = Array.from({ length: LEVEL_BAR_COUNT }, () => 0.16);
 
 interface AudioMimeChoice {
@@ -242,21 +242,34 @@ export function useVoiceRecorder() {
           audioCtxRef.current = ctx;
           const src = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
-          analyser.fftSize = 64;
-          analyser.smoothingTimeConstant = 0.72;
+          analyser.fftSize = 128;
+          analyser.smoothingTimeConstant = 0.68;
           src.connect(analyser);
-          const data = new Uint8Array(analyser.frequencyBinCount);
+          const freqData = new Uint8Array(analyser.frequencyBinCount);
+          const timeData = new Uint8Array(analyser.fftSize);
 
           let lastSample = 0;
           const updateMeter = (now: number) => {
-            if (now - lastSample > 55) {
+            if (now - lastSample > 50) {
               lastSample = now;
-              analyser.getByteFrequencyData(data);
+              analyser.getByteFrequencyData(freqData);
+              analyser.getByteTimeDomainData(timeData);
+
+              let sumSq = 0;
+              for (let j = 0; j < timeData.length; j++) {
+                const centered = (timeData[j] - 128) / 128;
+                sumSq += centered * centered;
+              }
+              const rms = Math.min(1, Math.sqrt(sumSq / timeData.length) * 3.2);
+
               const nextLevels: number[] = [];
+              const half = (LEVEL_BAR_COUNT - 1) / 2;
               for (let i = 0; i < LEVEL_BAR_COUNT; i++) {
-                const idx = Math.min(data.length - 1, Math.floor((i / LEVEL_BAR_COUNT) * data.length));
-                const norm = Math.max(0.16, Math.min(1, data[idx] / 210));
-                nextLevels.push(norm);
+                const distFromCenter = Math.abs(i - half) / half;
+                const binIdx = Math.min(freqData.length - 1, 1 + Math.round(distFromCenter * 14));
+                const freqNorm = freqData[binIdx] / 210;
+                const combined = freqNorm * 0.68 + rms * (1 - distFromCenter * 0.35) * 0.48;
+                nextLevels.push(Math.max(0.16, Math.min(1, combined)));
               }
               setLevels(nextLevels);
             }

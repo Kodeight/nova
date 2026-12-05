@@ -117,7 +117,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="fixed inset-0 h-dvh min-h-[-webkit-fill-available] w-full nova-atmosphere-dark text-white overflow-y-auto nova-scroll flex flex-col justify-center items-center pt-[max(24px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))] pl-[max(20px,env(safe-area-inset-left))] pr-[max(20px,env(safe-area-inset-right))]">
+    <div className="fixed inset-0 w-full nova-atmosphere-dark text-white overflow-y-auto nova-scroll flex flex-col justify-center items-center pt-[max(20px,calc(env(safe-area-inset-top)+8px))] pb-[max(24px,calc(env(safe-area-inset-bottom)+12px))] pl-[max(16px,env(safe-area-inset-left))] pr-[max(16px,env(safe-area-inset-right))]">
       <AmbientBackdrop variant="dark" />
 
       <div className="relative z-10 w-full max-w-md space-y-6 my-auto">
@@ -132,7 +132,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
           </p>
         </div>
 
-        <div className="rounded-3xl p-7 sm:p-8 space-y-6 bg-white/[0.05] border border-white/20 shadow-[0_24px_50px_-12px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.4)] backdrop-blur-2xl">
+        <div className="rounded-3xl p-5 sm:p-8 space-y-5 sm:space-y-6 bg-white/[0.05] border border-white/20 shadow-[0_24px_50px_-12px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.4)] backdrop-blur-2xl">
           {/* Mode Switcher */}
           <div className="grid grid-cols-2 p-1 rounded-2xl bg-white/[0.04] border border-white/12 backdrop-blur-md">
             <button

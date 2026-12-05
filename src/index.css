@@ -7,24 +7,24 @@
   :root {
     --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-mono: 'Fira Code', 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     --nova-destructive: #dc2626;
     --nova-destructive-hover: #b91c1c;
     --nova-destructive-text: #ef4444;
     --nova-border-light: rgba(15, 23, 42, 0.09);
-    --nova-border-dark: rgba(255, 255, 255, 0.11);
-    --nova-surface-light: rgba(255, 255, 255, 0.86);
-    --nova-surface-dark: rgba(22, 22, 26, 0.62);
-    --nova-surface-subtle-light: rgba(255, 255, 255, 0.56);
-    --nova-surface-subtle-dark: rgba(255, 255, 255, 0.045);
+    --nova-border-dark: rgba(255, 255, 255, 0.10);
+    --nova-surface-light: rgba(255, 255, 255, 0.88);
+    --nova-surface-dark: rgba(19, 22, 31, 0.90);
+    --nova-surface-elevated-dark: #13161f;
+    --nova-surface-pill-dark: #1c202e;
+    --nova-surface-subtle-light: rgba(255, 255, 255, 0.62);
+    --nova-surface-subtle-dark: rgba(28, 32, 46, 0.72);
   }
 
   html,
   body,
   #root {
     height: 100%;
-    height: 100dvh;
-    min-height: -webkit-fill-available;
     width: 100%;
     margin: 0;
     padding: 0;
@@ -40,73 +40,78 @@
 
   code, pre, .font-mono {
     font-family: var(--font-mono);
+    font-variant-ligatures: contextual;
   }
 }
 
-/* Gemini-Inspired Multi-Layered Ambient Atmosphere (GPU-composited only) */
-@keyframes nova-drift-cobalt {
+/* Top-Anchored Gemini-Inspired Multi-Layered Ambient Atmosphere (GPU-composited only) */
+@keyframes nova-glow-drift-primary {
   0% {
-    transform: translate3d(-4%, -3%, 0) scale(1) rotate(-3deg);
-    opacity: 0.84;
+    transform: translate3d(-50%, -6%, 0) scale(1);
+    opacity: 0.86;
   }
   50% {
-    transform: translate3d(5%, 2%, 0) scale(1.07) rotate(2deg);
+    transform: translate3d(-47%, 2%, 0) scale(1.07);
     opacity: 1;
   }
   100% {
-    transform: translate3d(-1%, 4%, 0) scale(0.98) rotate(-1deg);
-    opacity: 0.88;
+    transform: translate3d(-53%, -2%, 0) scale(0.98);
+    opacity: 0.9;
   }
 }
 
-@keyframes nova-drift-cyan {
+@keyframes nova-glow-drift-ice {
   0% {
-    transform: translate3d(3%, -2%, 0) scale(1.02) rotate(2deg);
+    transform: translate3d(-6%, -4%, 0) scale(0.98) rotate(0deg);
     opacity: 0.78;
   }
   50% {
-    transform: translate3d(-5%, 3%, 0) scale(0.96) rotate(-2deg);
+    transform: translate3d(6%, 5%, 0) scale(1.08) rotate(4deg);
     opacity: 0.96;
   }
   100% {
-    transform: translate3d(2%, 1%, 0) scale(1.06) rotate(1deg);
+    transform: translate3d(-2%, 1%, 0) scale(1.01) rotate(-2deg);
+    opacity: 0.84;
+  }
+}
+
+@keyframes nova-glow-drift-indigo {
+  0% {
+    transform: translate3d(5%, -5%, 0) scale(1.02) rotate(0deg);
+    opacity: 0.76;
+  }
+  50% {
+    transform: translate3d(-5%, 4%, 0) scale(0.96) rotate(-4deg);
+    opacity: 0.94;
+  }
+  100% {
+    transform: translate3d(2%, -1%, 0) scale(1.05) rotate(2deg);
     opacity: 0.82;
   }
 }
 
-@keyframes nova-drift-indigo {
-  0% {
-    transform: translate3d(-2%, 2%, 0) scale(0.98);
-    opacity: 0.72;
-  }
-  50% {
-    transform: translate3d(4%, -3%, 0) scale(1.08);
-    opacity: 0.92;
-  }
-  100% {
-    transform: translate3d(-3%, -1%, 0) scale(1.02);
-    opacity: 0.76;
-  }
-}
-
 .nova-atmosphere-dark {
-  background-color: #06080e;
+  --nova-bg: #0b0d12;
+  background-color: var(--nova-bg);
 }
 
 .nova-atmosphere-black {
-  background-color: #05070b;
+  --nova-bg: #0b0d12;
+  background-color: var(--nova-bg);
 }
 
 .nova-atmosphere-midnight {
-  background-color: #030408;
+  --nova-bg: #06070b;
+  background-color: var(--nova-bg);
 }
 
 .nova-atmosphere-light {
-  background-color: #f3f7fd;
+  --nova-bg: #f3f7fd;
+  background-color: var(--nova-bg);
 }
 
-.nova-glow-cobalt,
-.nova-glow-cyan,
+.nova-glow-primary,
+.nova-glow-ice,
 .nova-glow-indigo {
   position: absolute;
   border-radius: 9999px;
@@ -114,117 +119,135 @@
   will-change: transform, opacity;
   filter: blur(56px);
   -webkit-filter: blur(56px);
-  transform-origin: 50% 40%;
 }
 
 @media (min-width: 768px) {
-  .nova-glow-cobalt,
-  .nova-glow-cyan,
+  .nova-glow-primary,
+  .nova-glow-ice,
   .nova-glow-indigo {
-    filter: blur(80px);
-    -webkit-filter: blur(80px);
+    filter: blur(84px);
+    -webkit-filter: blur(84px);
   }
 }
 
-.nova-glow-cobalt {
-  top: -26%;
-  left: -18%;
-  width: min(130vw, 1180px);
-  height: min(68vh, 640px);
-  animation: nova-drift-cobalt 18s ease-in-out infinite alternate;
+.nova-glow-primary {
+  top: -22%;
+  left: 50%;
+  width: min(136vw, 1180px);
+  height: min(62vh, 560px);
+  transform: translate3d(-50%, 0, 0);
+  animation: nova-glow-drift-primary 18s ease-in-out infinite alternate;
 }
 
-.nova-glow-cyan {
-  top: -22%;
-  right: -14%;
-  width: min(112vw, 980px);
-  height: min(60vh, 560px);
-  animation: nova-drift-cyan 22s ease-in-out infinite alternate;
+.nova-glow-ice {
+  top: -16%;
+  left: -12%;
+  width: min(82vw, 680px);
+  height: min(50vh, 460px);
+  animation: nova-glow-drift-ice 22s ease-in-out infinite alternate;
 }
 
 .nova-glow-indigo {
-  top: -12%;
-  left: 16%;
-  width: min(96vw, 860px);
-  height: min(56vh, 520px);
-  animation: nova-drift-indigo 24s ease-in-out infinite alternate;
+  top: -14%;
+  right: -12%;
+  width: min(82vw, 680px);
+  height: min(52vh, 480px);
+  animation: nova-glow-drift-indigo 24s ease-in-out infinite alternate;
 }
 
-.nova-glow-cobalt-dark {
+.nova-glow-primary-dark {
   background: radial-gradient(
-    68% 62% at 44% 42%,
-    rgba(37, 99, 235, 0.36) 0%,
-    rgba(29, 78, 216, 0.20) 28%,
-    rgba(30, 64, 175, 0.08) 56%,
-    transparent 78%
+    68% 64% at 50% 42%,
+    rgba(56, 189, 248, 0.28) 0%,
+    rgba(59, 130, 246, 0.24) 36%,
+    rgba(37, 99, 235, 0.12) 64%,
+    transparent 84%
   );
 }
 
-.nova-glow-cobalt-voice {
+.nova-glow-ice-dark {
   background: radial-gradient(
-    68% 62% at 48% 42%,
-    rgba(59, 130, 246, 0.42) 0%,
-    rgba(37, 99, 235, 0.24) 30%,
-    rgba(30, 64, 175, 0.09) 58%,
-    transparent 80%
-  );
-}
-
-.nova-glow-cobalt-light {
-  background: radial-gradient(
-    68% 62% at 44% 42%,
-    rgba(96, 165, 250, 0.34) 0%,
-    rgba(59, 130, 246, 0.16) 34%,
-    rgba(147, 197, 253, 0.06) 62%,
-    transparent 80%
-  );
-}
-
-.nova-glow-cyan-dark {
-  background: radial-gradient(
-    64% 58% at 54% 44%,
-    rgba(56, 189, 248, 0.24) 0%,
-    rgba(96, 165, 250, 0.13) 30%,
-    rgba(37, 99, 235, 0.05) 58%,
-    transparent 78%
-  );
-}
-
-.nova-glow-cyan-voice {
-  background: radial-gradient(
-    64% 58% at 52% 44%,
-    rgba(103, 232, 249, 0.28) 0%,
-    rgba(56, 189, 248, 0.16) 32%,
-    rgba(59, 130, 246, 0.06) 58%,
-    transparent 80%
-  );
-}
-
-.nova-glow-cyan-light {
-  background: radial-gradient(
-    64% 58% at 54% 44%,
-    rgba(56, 189, 248, 0.22) 0%,
-    rgba(125, 211, 252, 0.12) 34%,
-    transparent 78%
+    64% 68% at 44% 44%,
+    rgba(186, 230, 253, 0.24) 0%,
+    rgba(125, 211, 252, 0.16) 40%,
+    rgba(96, 165, 250, 0.06) 68%,
+    transparent 84%
   );
 }
 
 .nova-glow-indigo-dark {
   background: radial-gradient(
-    60% 60% at 50% 42%,
-    rgba(79, 70, 229, 0.20) 0%,
-    rgba(67, 56, 202, 0.09) 34%,
-    rgba(30, 58, 138, 0.03) 60%,
-    transparent 78%
+    64% 68% at 56% 44%,
+    rgba(99, 102, 241, 0.24) 0%,
+    rgba(59, 130, 246, 0.16) 42%,
+    rgba(37, 99, 235, 0.06) 70%,
+    transparent 84%
+  );
+}
+
+.nova-glow-primary-voice {
+  background: radial-gradient(
+    68% 64% at 50% 42%,
+    rgba(56, 189, 248, 0.36) 0%,
+    rgba(59, 130, 246, 0.30) 38%,
+    rgba(37, 99, 235, 0.14) 66%,
+    transparent 86%
+  );
+}
+
+.nova-glow-ice-voice {
+  background: radial-gradient(
+    64% 68% at 44% 44%,
+    rgba(186, 230, 253, 0.32) 0%,
+    rgba(125, 211, 252, 0.20) 40%,
+    transparent 85%
+  );
+}
+
+.nova-glow-indigo-voice {
+  background: radial-gradient(
+    64% 68% at 56% 44%,
+    rgba(129, 140, 248, 0.30) 0%,
+    rgba(59, 130, 246, 0.20) 42%,
+    transparent 85%
+  );
+}
+
+.nova-glow-primary-light {
+  background: radial-gradient(
+    68% 64% at 50% 42%,
+    rgba(147, 197, 253, 0.42) 0%,
+    rgba(125, 211, 252, 0.28) 42%,
+    transparent 84%
+  );
+}
+
+.nova-glow-ice-light {
+  background: radial-gradient(
+    64% 68% at 44% 44%,
+    rgba(186, 230, 253, 0.40) 0%,
+    rgba(147, 197, 253, 0.22) 44%,
+    transparent 84%
   );
 }
 
 .nova-glow-indigo-light {
   background: radial-gradient(
-    60% 60% at 50% 42%,
-    rgba(129, 140, 248, 0.18) 0%,
-    rgba(165, 180, 252, 0.08) 36%,
-    transparent 78%
+    64% 68% at 56% 44%,
+    rgba(165, 180, 252, 0.32) 0%,
+    rgba(147, 197, 253, 0.20) 44%,
+    transparent 84%
+  );
+}
+
+/* Persistent bottom fade matching current theme background */
+.nova-bottom-fade {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--nova-bg, #0b0d12) 68%, transparent) 44%,
+    color-mix(in srgb, var(--nova-bg, #0b0d12) 94%, transparent) 78%,
+    var(--nova-bg, #0b0d12) 94%
   );
 }
 
@@ -237,8 +260,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nova-glow-cobalt,
-  .nova-glow-cyan,
+  .nova-glow-primary {
+    animation: none !important;
+    transform: translate3d(-50%, 0, 0) !important;
+  }
+  .nova-glow-ice,
   .nova-glow-indigo {
     animation: none !important;
     transform: none !important;
@@ -267,7 +293,7 @@
 /* Markdown prose polish */
 .nova-prose {
   font-size: 0.96875rem;
-  line-height: 1.68;
+  line-height: 1.72;
   word-break: break-word;
 }
 
@@ -278,17 +304,29 @@
   font-family: var(--font-display);
   font-weight: 600;
   letter-spacing: -0.015em;
-  margin-top: 1.35em;
+  line-height: 1.3;
+  margin-top: 1.45em;
   margin-bottom: 0.55em;
 }
 
-.nova-prose h1 { font-size: 1.4rem; }
-.nova-prose h2 { font-size: 1.2rem; }
-.nova-prose h3 { font-size: 1.05rem; }
+.nova-prose h1:first-child,
+.nova-prose h2:first-child,
+.nova-prose h3:first-child {
+  margin-top: 0.1em;
+}
+
+.nova-prose h1 { font-size: 1.35rem; }
+.nova-prose h2 { font-size: 1.18rem; }
+.nova-prose h3 { font-size: 1.04rem; }
+
+.nova-prose strong {
+  font-weight: 600;
+  color: inherit;
+}
 
 .nova-prose p {
-  margin-top: 0.65em;
-  margin-bottom: 0.65em;
+  margin-top: 0.7em;
+  margin-bottom: 0.7em;
 }
 
 .nova-prose p:first-child {
@@ -301,7 +339,7 @@
 
 .nova-prose ul,
 .nova-prose ol {
-  margin: 0.7em 0;
+  margin: 0.75em 0;
   padding-left: 1.45em;
 }
 
@@ -309,39 +347,50 @@
 .nova-prose ol { list-style-type: decimal; }
 
 .nova-prose li {
-  margin: 0.3em 0;
+  margin: 0.35em 0;
+  padding-left: 0.15em;
+}
+
+.nova-prose li::marker {
+  color: rgba(125, 211, 252, 0.78);
+}
+
+.nova-prose hr {
+  margin: 1.25em 0;
+  border: 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
 }
 
 .nova-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 1em 0;
+  margin: 0;
   font-size: 0.875rem;
   font-variant-numeric: tabular-nums;
 }
 
 .nova-prose th,
 .nova-prose td {
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 0.6rem 0.85rem;
   text-align: left;
 }
 
 .nova-prose th {
-  background: rgba(148, 163, 184, 0.08);
+  background: rgba(28, 32, 46, 0.65);
   font-weight: 600;
 }
 
 .nova-prose blockquote {
-  margin: 0.85em 0;
-  padding: 0.5rem 1rem;
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  margin: 0.9em 0;
+  padding: 0.65rem 1rem;
+  border-left: 3px solid rgba(56, 189, 248, 0.65);
   border-radius: 0.75rem;
-  background: rgba(148, 163, 184, 0.05);
+  background: rgba(19, 22, 31, 0.72);
 }
 
 .nova-prose a {
-  color: #60a5fa;
+  color: #38bdf8;
   text-decoration: underline;
   text-underline-offset: 3px;
 }

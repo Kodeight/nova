@@ -14,52 +14,60 @@ export const AmbientBackdrop: React.FC<AmbientBackdropProps> = ({ variant = 'dar
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 overflow-hidden z-0 select-none"
     >
-      {/* Multi-layered GPU-composited ambient light pools */}
+      {/* Top-Anchored Gemini-Inspired Multi-Layered Atmospheric Glow */}
       <div
         className={`absolute inset-0 transition-opacity duration-700 ${
           isMidnight ? 'opacity-65' : isVoice ? 'opacity-100' : 'opacity-95'
         }`}
       >
-        {/* Primary Electric Cobalt Pool (upper left-to-center diffusion) */}
+        {/* Wide top sky-blue / cobalt diffusion dome */}
         <div
-          className={`nova-glow-cobalt ${
+          className={`nova-glow-primary ${
             isLight
-              ? 'nova-glow-cobalt-light'
+              ? 'nova-glow-primary-light'
               : isVoice
-                ? 'nova-glow-cobalt-voice'
-                : 'nova-glow-cobalt-dark'
+                ? 'nova-glow-primary-voice'
+                : 'nova-glow-primary-dark'
           }`}
         />
 
-        {/* Luminous Sky & Ice-Blue Highlight Pool (top center-right diffusion) */}
+        {/* Secondary ice-blue highlight pool drifting slowly */}
         <div
-          className={`nova-glow-cyan ${
+          className={`nova-glow-ice ${
             isLight
-              ? 'nova-glow-cyan-light'
+              ? 'nova-glow-ice-light'
               : isVoice
-                ? 'nova-glow-cyan-voice'
-                : 'nova-glow-cyan-dark'
+                ? 'nova-glow-ice-voice'
+                : 'nova-glow-ice-dark'
           }`}
         />
 
-        {/* Deep Indigo Atmospheric Undertone (upper edge depth) */}
+        {/* Subtle indigo / deep-cobalt depth halo */}
         <div
           className={`nova-glow-indigo ${
-            isLight ? 'nova-glow-indigo-light' : 'nova-glow-indigo-dark'
+            isLight
+              ? 'nova-glow-indigo-light'
+              : isVoice
+                ? 'nova-glow-indigo-voice'
+                : 'nova-glow-indigo-dark'
           }`}
         />
       </div>
 
-      {/* Seamless feathering scrim into canvas base (zero banding or hard cutoffs) */}
+      {/* Smooth vertical feathering into #0B0D12 base canvas (zero hard edges or banding) */}
       <div
-        className={`absolute inset-0 ${
-          isLight
-            ? 'bg-[linear-gradient(180deg,transparent_0%,rgba(243,247,253,0.22)_46%,rgba(243,247,253,0.78)_78%,#f3f7fd_96%)]'
+        className="absolute inset-0"
+        style={{
+          background: isLight
+            ? 'linear-gradient(180deg, rgba(243,247,253,0.06) 0%, rgba(243,247,253,0.45) 48%, #f3f7fd 84%)'
             : isMidnight
-              ? 'bg-[linear-gradient(180deg,transparent_0%,rgba(3,4,8,0.28)_45%,rgba(3,4,8,0.76)_76%,#030408_96%)]'
-              : 'bg-[linear-gradient(180deg,transparent_0%,rgba(6,8,14,0.18)_46%,rgba(6,8,14,0.70)_76%,#06080e_95%)]'
-        }`}
+              ? 'linear-gradient(180deg, rgba(6,7,11,0.12) 0%, rgba(6,7,11,0.62) 48%, #06070b 84%)'
+              : 'linear-gradient(180deg, rgba(11,13,18,0.08) 0%, rgba(11,13,18,0.58) 50%, #0b0d12 84%)',
+        }}
       />
+
+      {/* Persistent bottom fade into active theme background color */}
+      <div className="nova-bottom-fade absolute inset-x-0 bottom-0 h-[max(120px,calc(18vh+env(safe-area-inset-bottom)))]" />
 
       {/* Micro-grain texture to eliminate 8-bit color banding */}
       {!isLight && <div className="nova-grain absolute inset-0" />}

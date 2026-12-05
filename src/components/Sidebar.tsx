@@ -119,15 +119,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const sidebarContent = (
     <div
-      className={`h-full flex flex-col w-[min(272px,84vw)] lg:w-[264px] border-r select-none pl-[env(safe-area-inset-left)] ${
+      className={`h-full flex flex-col w-[min(284px,84vw)] lg:w-[264px] border-r select-none pl-[env(safe-area-inset-left)] ${
         isLight
-          ? 'bg-white/82 lg:bg-white/40 border-slate-200/85 text-slate-900 backdrop-blur-2xl'
-          : 'bg-[#070A12]/90 lg:bg-transparent border-white/[0.08] text-slate-100 lg:backdrop-blur-none liquid-glass-subtle lg:border-white/10'
+          ? 'bg-white/92 lg:bg-white/50 border-slate-200/85 text-slate-900 backdrop-blur-2xl'
+          : 'bg-[#13161F]/95 lg:bg-[#13161F]/55 border-white/[0.08] text-slate-100 backdrop-blur-2xl'
       }`}
     >
       {/* Top Brand Row + Sidebar Toggle + New Chat Button */}
-      <div className="pt-[max(12px,env(safe-area-inset-top))] px-3.5 h-14 flex items-center justify-between gap-2 shrink-0 mb-1">
-        <span className="font-display text-[15px] font-bold tracking-widest px-1 text-white">
+      <div className="pt-[max(14px,calc(env(safe-area-inset-top)+8px))] pb-2.5 px-4 min-h-[56px] flex items-center justify-between gap-2 shrink-0">
+        <span
+          className={`font-display text-[15px] font-bold tracking-widest px-1 ${
+            isLight ? 'text-slate-900' : 'text-white'
+          }`}
+        >
           NOVA
         </span>
 
@@ -138,7 +142,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onNewConversation();
               onCloseMobile();
             }}
-            className={`min-h-[36px] min-w-[36px] w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+            className={`min-h-[38px] min-w-[38px] w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
               isLight
                 ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
                 : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
@@ -146,13 +150,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             title="New chat"
             aria-label="New chat"
           >
-            <SquarePen className="w-4 h-4 shrink-0 text-white" strokeWidth={1.75} />
+            <SquarePen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
           </button>
 
           <button
             type="button"
             onClick={onToggleDesktopCollapsed}
-            className={`hidden lg:flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg transition-colors cursor-pointer nova-focus-ring ${
+            className={`hidden lg:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg transition-colors cursor-pointer nova-focus-ring ${
               isLight ? 'hover:bg-slate-200/70 text-slate-600' : 'hover:bg-white/[0.07] text-white/70 hover:text-white'
             }`}
             aria-label="Collapse sidebar"
@@ -224,13 +228,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
-      {/* Independent Scrollable Conversation History */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-4 nova-scroll">
-        {conversations.length === 0 ? (
-          <p className={`px-3 py-8 text-xs text-center ${mutedText}`}>
-            {searchQuery ? 'No matching conversations' : 'No saved conversations yet'}
-          </p>
-        ) : (
+      {/* Independent Scrollable Conversation History with Bottom Theme Fade */}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div className="flex-1 min-h-0 overflow-y-auto px-3 pt-1 pb-7 space-y-4 nova-scroll">
+          {conversations.length === 0 ? (
+            <p className={`px-3 py-8 text-xs text-center ${mutedText}`}>
+              {searchQuery ? 'No matching conversations' : 'No saved conversations yet'}
+            </p>
+          ) : (
           groupedConversations.map((group) => (
             <div key={group.label} className="space-y-1">
               <p className="px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-white/40">
@@ -336,11 +341,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           ))
-        )}
+          )}
+        </div>
+        <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 nova-bottom-fade" />
       </div>
 
       {/* Anchored Footer: Search History + Install PWA + My Account Row */}
-      <div className={`relative p-3 border-t ${dividerClass} space-y-2 pb-[max(14px,calc(env(safe-area-inset-bottom)+6px))] shrink-0`}>
+      <div
+        className={`relative px-3.5 pt-2.5 border-t ${dividerClass} space-y-2 pb-[max(18px,calc(env(safe-area-inset-bottom)+10px))] shrink-0`}
+        style={{
+          background: isLight
+            ? 'linear-gradient(to bottom, rgba(243,247,253,0.75) 0%, #f3f7fd 100%)'
+            : 'linear-gradient(to bottom, rgba(19,22,31,0.85) 0%, var(--nova-bg, #0B0D12) 100%)',
+        }}
+      >
         {/* Search History */}
         <div
           className={`flex items-center gap-2.5 px-3 h-10 rounded-xl border text-xs transition-colors ${
@@ -349,19 +363,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               : 'bg-white/[0.04] border-white/10 text-white focus-within:border-white/30 focus-within:bg-white/[0.07]'
           }`}
         >
-          <Search className="w-3.5 h-3.5 text-white/50 shrink-0" />
+          <Search className={`w-3.5 h-3.5 shrink-0 ${isLight ? 'text-slate-400' : 'text-white/50'}`} />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder="Search chats"
-            className="w-full bg-transparent outline-none text-white placeholder:text-white/40 text-xs"
+            className={`w-full bg-transparent outline-none text-xs ${
+              isLight ? 'text-slate-900 placeholder:text-slate-400' : 'text-white placeholder:text-white/40'
+            }`}
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => onSearchChange('')}
-              className="text-white/50 hover:text-white cursor-pointer"
+              className={`cursor-pointer ${isLight ? 'text-slate-400 hover:text-slate-700' : 'text-white/50 hover:text-white'}`}
               aria-label="Clear search"
             >
               <X className="w-3.5 h-3.5" />
@@ -429,14 +445,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <User className="w-[18px] h-[18px]" strokeWidth={1.75} />
             </span>
             <span className="min-w-0">
-              <span className="block text-sm font-medium leading-tight truncate text-white">My account</span>
-              <span className="block text-[11px] text-white/50 truncate mt-0.5">{user.name}</span>
+              <span className={`block text-sm font-medium leading-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>My account</span>
+              <span className={`block text-[11px] truncate mt-0.5 ${isLight ? 'text-slate-500' : 'text-white/50'}`}>{user.name}</span>
             </span>
           </span>
           <ChevronUp
-            className={`w-4 h-4 text-white/50 shrink-0 transition-transform duration-150 ${
-              accountMenuOpen ? 'rotate-180' : ''
-            }`}
+            className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
+              isLight ? 'text-slate-500' : 'text-white/50'
+            } ${accountMenuOpen ? 'rotate-180' : ''}`}
           />
         </button>
       </div>
@@ -470,14 +486,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const collapsedRail = (
     <div
-      className={`h-full flex flex-col items-center justify-between py-3 w-14 border-r select-none ${
+      className={`h-full flex flex-col items-center justify-between pt-[max(12px,calc(env(safe-area-inset-top)+6px))] pb-[max(12px,calc(env(safe-area-inset-bottom)+6px))] w-14 border-r select-none ${
         isLight
           ? 'bg-white/40 border-slate-200/85 text-slate-900'
           : 'bg-transparent border-white/[0.08] text-slate-100'
       }`}
     >
       {/* Top: Expand Toggle + New Chat */}
-      <div className="pt-[max(8px,env(safe-area-inset-top))] flex flex-col items-center gap-2.5 w-full px-2 shrink-0">
+      <div className="flex flex-col items-center gap-2.5 w-full px-2 shrink-0">
         <button
           type="button"
           onClick={onToggleDesktopCollapsed}
@@ -535,7 +551,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Bottom: My Account icon */}
-      <div className="relative flex flex-col items-center w-full px-2 pb-[max(8px,env(safe-area-inset-bottom))] shrink-0">
+      <div className="relative flex flex-col items-center w-full px-2 shrink-0">
         <AccountMenu
           open={accountMenuOpen && desktopCollapsed}
           onClose={() => setAccountMenuOpen(false)}

@@ -9,7 +9,6 @@ import {
   FolderArchive,
   Pencil,
   RotateCcw,
-  Sparkles,
   Volume2,
   VolumeX,
   X,
@@ -39,7 +38,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   onEditUserMessage,
   isLight = false,
 }) => {
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const streamingAnchorRef = useRef<HTMLDivElement>(null);
+  const lastTurnRef = useRef<HTMLDivElement>(null);
+  const prevStreamingRef = useRef<boolean>(false);
+  const lastConversationRef = useRef<string | null>(null);
+  const wasStreamingJustDoneRef = useRef<boolean>(false);
+  const lastMessageCountRef = useRef<number>(messages.length);
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -47,9 +52,62 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  // Scroll-to-start behavior: align viewport with the beginning of a new response,
+  // and never hijack user scrolling downward on every streaming token delta.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: isStreaming ? 'auto' : 'smooth', block: 'end' });
-  }, [messages.length, streamingText, isStreaming]);
+    const startedStreaming = isStreaming && !prevStreamingRef.current;
+    const stoppedStreaming = !isStreaming && prevStreamingRef.current;
+    prevStreamingRef.current = isStreaming;
+
+    if (stoppedStreaming) {
+      wasStreamingJustDoneRef.current = true;
+    }
+
+    if (startedStreaming) {
+      wasStreamingJustDoneRef.current = false;
+      requestAnimationFrame(() => {
+        streamingAnchorRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      });
+      return;
+    }
+
+    const activeConvId = messages[0]?.conversationId ?? null;
+    const conversationSwitched = activeConvId !== lastConversationRef.current;
+    if (conversationSwitched) {
+      lastConversationRef.current = activeConvId;
+      lastMessageCountRef.current = messages.length;
+      if (messages.length > 0 && !isStreaming) {
+        requestAnimationFrame(() => {
+          lastTurnRef.current?.scrollIntoView({
+            behavior: 'auto',
+            block: 'start',
+          });
+        });
+      }
+      return;
+    }
+
+    const countIncreased = messages.length > lastMessageCountRef.current;
+    lastMessageCountRef.current = messages.length;
+
+    if (countIncreased && !isStreaming) {
+      if (wasStreamingJustDoneRef.current) {
+        // Streaming just finalized into a committed assistant message in place:
+        // preserve the user's current reading position.
+        wasStreamingJustDoneRef.current = false;
+        return;
+      }
+      requestAnimationFrame(() => {
+        lastTurnRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      });
+    }
+  }, [isStreaming, messages]);
 
   useEffect(() => {
     return () => {
@@ -109,7 +167,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
           key={att.id}
           type="button"
           onClick={() => setLightboxUrl(att.previewUrl || att.url)}
-          className="block rounded-[32px] overflow-hidden liquid-glass-subtle max-w-[260px] cursor-pointer hover:opacity-95 transition-opacity"
+          className="block rounded-2xl overflow-hidden bg-[#13161F] max-w-[260px] cursor-pointer hover:opacity-95 transition-opacity"
         >
           <img
             src={att.previewUrl || att.url}
@@ -122,7 +180,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     }
     if (att.category === 'video') {
       return (
-        <div key={att.id} className="rounded-[32px] overflow-hidden liquid-glass-subtle max-w-[300px]">
+        <div key={att.id} className="rounded-2xl overflow-hidden bg-[#13161F] max-w-[300px]">
           <video
             src={att.url}
             poster={att.previewUrl || undefined}
@@ -130,7 +188,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             playsInline
             className="w-full max-h-52 object-contain"
           />
-          <div className="px-4 py-2 text-xs text-slate-300 flex items-center gap-1.5">
+          <div className="px-3.5 py-2 text-xs text-slate-300 flex items-center gap-1.5">
             <Film className="w-3.5 h-3.5 text-sky-400 shrink-0" />
             <span className="truncate">{att.originalName}</span>
           </div>
@@ -141,9 +199,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       return (
         <div
           key={att.id}
-          className="rounded-[32px] liquid-glass-subtle px-4 py-2.5 max-w-[280px]"
+          className={`rounded-2xl px-4 py-2.5 max-w-[290px] ${
+            isLight ? 'bg-slate-200/80 text-slate-800' : 'bg-[#1C202E] text-slate-200'
+          }`}
         >
-          <p className="text-xs text-slate-300 truncate mb-1.5">{att.originalName}</p>
+          <p className={`text-xs truncate mb-1.5 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+            {att.originalName}
+          </p>
           <audio src={att.url} controls className="w-full h-8" />
         </div>
       );
@@ -154,8 +216,10 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         href={att.url}
         target="_blank"
         rel="noopener noreferrer"
-        className={`inline-flex items-center gap-2.5 px-4 py-2 rounded-[50px] liquid-glass-subtle text-xs transition-colors ${
-          isLight ? 'text-slate-700 hover:brightness-105' : 'text-slate-200 hover:brightness-110'
+        className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs transition-colors ${
+          isLight
+            ? 'bg-slate-200/80 text-slate-700 hover:bg-slate-200'
+            : 'bg-[#1C202E] text-slate-200 hover:bg-[#24293B]'
         }`}
       >
         {att.category === 'archive' ? (
@@ -168,13 +232,36 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     );
   };
 
+  const renderBrandMark = (pulsing = false) => (
+    <img
+      src="/nova-mark.png"
+      alt=""
+      aria-hidden="true"
+      className={`w-[22px] h-[22px] shrink-0 mt-0.5 object-contain select-none pointer-events-none ${
+        isLight ? 'invert brightness-50 contrast-125' : ''
+      } ${pulsing ? 'animate-pulse' : ''}`}
+    />
+  );
+
+  // Identify index of the latest turn anchor (prefer latest assistant message; fallback to latest message)
+  let lastTurnIdx = messages.length - 1;
+  if (messages.length > 0 && messages[lastTurnIdx]?.role === 'user' && isStreaming) {
+    lastTurnIdx = -1; // Streaming block is the active turn anchor
+  }
+
   return (
-    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 py-4 space-y-7">
-      {messages.map((msg) => {
+    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-4 pb-10 space-y-7">
+      {messages.map((msg, idx) => {
+        const isLastTurnAnchor = idx === lastTurnIdx;
+
         if (msg.role === 'user') {
           const isEditing = editingId === msg.id;
           return (
-            <div key={msg.id} className="flex flex-col items-end gap-2 group">
+            <div
+              key={msg.id}
+              ref={isLastTurnAnchor ? lastTurnRef : undefined}
+              className="flex flex-col items-end gap-2 group scroll-mt-4"
+            >
               {msg.attachments.length > 0 && (
                 <div className="flex flex-wrap justify-end gap-2">
                   {msg.attachments.map(renderAttachmentPreview)}
@@ -182,18 +269,28 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               )}
 
               {isEditing ? (
-                <div className="w-full max-w-xl rounded-[28px] liquid-glass p-4 sm:p-5">
+                <div
+                  className={`w-full max-w-xl rounded-2xl p-4 sm:p-5 ${
+                    isLight ? 'bg-slate-200/85 text-slate-900' : 'bg-[#1C202E] text-white'
+                  }`}
+                >
                   <textarea
                     value={editDraft}
                     onChange={(e) => setEditDraft(e.target.value)}
                     rows={3}
-                    className="w-full bg-transparent text-sm text-white outline-none resize-y"
+                    className={`w-full bg-transparent text-sm outline-none resize-y ${
+                      isLight ? 'text-slate-900' : 'text-white'
+                    }`}
                   />
                   <div className="flex justify-end gap-2 mt-3">
                     <button
                       type="button"
                       onClick={() => setEditingId(null)}
-                      className="px-4 py-1.5 rounded-[50px] text-xs text-slate-300 hover:bg-white/8 cursor-pointer"
+                      className={`px-4 py-1.5 rounded-xl text-xs cursor-pointer ${
+                        isLight
+                          ? 'text-slate-600 hover:bg-slate-300/60'
+                          : 'text-slate-300 hover:bg-white/8'
+                      }`}
                     >
                       Cancel
                     </button>
@@ -205,7 +302,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                           setEditingId(null);
                         }
                       }}
-                      className="px-4 py-1.5 rounded-[50px] text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
+                      className="px-4 py-1.5 rounded-xl text-xs font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
                     >
                       Save & resend
                     </button>
@@ -219,17 +316,21 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                       setEditingId(msg.id);
                       setEditDraft(msg.content);
                     }}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full text-slate-500 hover:text-slate-200 hover:bg-white/8 transition-all cursor-pointer shrink-0 mt-1"
+                    className={`opacity-0 group-hover:opacity-100 focus:opacity-100 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-full transition-all cursor-pointer shrink-0 mt-1 ${
+                      isLight
+                        ? 'text-slate-400 hover:text-slate-800 hover:bg-slate-200/70'
+                        : 'text-slate-500 hover:text-slate-200 hover:bg-white/8'
+                    }`}
                     aria-label="Edit message"
                     title="Edit and resend"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
                   <div
-                    className={`px-5 py-3 rounded-[50px] text-[15px] leading-relaxed whitespace-pre-wrap ${
+                    className={`px-4 py-2.5 sm:px-5 sm:py-3 rounded-2xl text-[15px] leading-relaxed whitespace-pre-wrap ${
                       isLight
-                        ? 'bg-blue-600 text-white shadow-sm'
-                        : 'liquid-glass text-slate-100'
+                        ? 'bg-slate-200/80 text-slate-900'
+                        : 'bg-[#1C202E] text-white'
                     }`}
                   >
                     {msg.content}
@@ -241,18 +342,13 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         }
 
         return (
-          <div key={msg.id} className="group space-y-3">
+          <div
+            key={msg.id}
+            ref={isLastTurnAnchor ? lastTurnRef : undefined}
+            className="group space-y-3 scroll-mt-16"
+          >
             <div className="flex items-start gap-3.5">
-              <div
-                aria-hidden="true"
-                className={`w-6 h-6 rounded-lg shrink-0 mt-0.5 flex items-center justify-center ${
-                  isLight
-                    ? 'bg-slate-200/80 text-slate-700 border border-slate-300'
-                    : 'bg-white/[0.08] text-white/80 border border-white/15'
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5" strokeWidth={1.8} />
-              </div>
+              {renderBrandMark(false)}
 
               <div className="min-w-0 flex-1 space-y-3">
                 <MarkdownMessage content={msg.content} isLight={isLight} />
@@ -262,7 +358,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                     {msg.generatedImages.map((img) => (
                       <div
                         key={img.id}
-                        className="rounded-[32px] overflow-hidden liquid-glass"
+                        className={`rounded-2xl overflow-hidden ${
+                          isLight ? 'bg-white border border-slate-200/80' : 'bg-[#13161F]'
+                        }`}
                       >
                         <button
                           type="button"
@@ -276,7 +374,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                             className="w-full h-auto object-cover"
                           />
                         </button>
-                        <div className="flex items-center justify-between px-3 py-2 text-xs text-slate-400">
+                        <div className="flex items-center justify-between px-3.5 py-2.5 text-xs text-slate-400">
                           <span className="truncate">Generated image</span>
                           <a
                             href={img.url}
@@ -293,7 +391,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                 )}
 
                 {msg.grounding.length > 0 && (
-                  <div className="pt-2 border-t border-white/8 space-y-1.5">
+                  <div
+                    className={`pt-2.5 border-t space-y-1.5 ${
+                      isLight ? 'border-slate-200/80' : 'border-white/8'
+                    }`}
+                  >
                     <p className="text-xs font-medium text-slate-400">Sources</p>
                     <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
                       {msg.grounding.map((src, i) => (
@@ -317,7 +419,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   <button
                     type="button"
                     onClick={() => handleCopy(msg.id, msg.content)}
-                    className="min-h-[34px] px-3 inline-flex items-center gap-1.5 rounded-[50px] text-xs hover:text-slate-200 hover:bg-white/6 transition-colors cursor-pointer"
+                    className={`min-h-[34px] px-3 inline-flex items-center gap-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
+                      isLight
+                        ? 'hover:text-slate-800 hover:bg-slate-200/60'
+                        : 'hover:text-slate-200 hover:bg-white/6'
+                    }`}
                     aria-label="Copy response"
                   >
                     {copiedId === msg.id ? (
@@ -331,7 +437,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   <button
                     type="button"
                     onClick={() => handleSpeak(msg.id, msg.content)}
-                    className="min-h-[34px] px-3 inline-flex items-center gap-1.5 rounded-[50px] text-xs hover:text-slate-200 hover:bg-white/6 transition-colors cursor-pointer"
+                    className={`min-h-[34px] px-3 inline-flex items-center gap-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
+                      isLight
+                        ? 'hover:text-slate-800 hover:bg-slate-200/60'
+                        : 'hover:text-slate-200 hover:bg-white/6'
+                    }`}
                     aria-label="Read aloud"
                   >
                     {speakingId === msg.id ? (
@@ -345,7 +455,11 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   <button
                     type="button"
                     onClick={() => onRegenerate(msg.id)}
-                    className="min-h-[34px] px-3 inline-flex items-center gap-1.5 rounded-[50px] text-xs hover:text-slate-200 hover:bg-white/6 transition-colors cursor-pointer"
+                    className={`min-h-[34px] px-3 inline-flex items-center gap-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
+                      isLight
+                        ? 'hover:text-slate-800 hover:bg-slate-200/60'
+                        : 'hover:text-slate-200 hover:bg-white/6'
+                    }`}
                     aria-label="Regenerate response"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -358,25 +472,19 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         );
       })}
 
-      {/* Live Streaming Assistant Response */}
+      {/* Live Streaming Assistant Response (Scroll-to-start anchor) */}
       {isStreaming && (
-        <div className="flex items-start gap-3.5">
-          <div
-            aria-hidden="true"
-            className={`w-6 h-6 rounded-lg shrink-0 mt-0.5 flex items-center justify-center ${
-              isLight
-                ? 'bg-slate-200/80 text-slate-700 border border-slate-300'
-                : 'bg-white/[0.08] text-white border border-white/20'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 animate-pulse" strokeWidth={1.8} />
-          </div>
+        <div
+          ref={streamingAnchorRef}
+          className="flex items-start gap-3.5 scroll-mt-16 min-h-[38dvh]"
+        >
+          {renderBrandMark(true)}
           <div className="min-w-0 flex-1 space-y-2">
             {streamingText ? (
               <MarkdownMessage content={streamingText} isLight={isLight} />
             ) : (
-              <div className="flex items-center gap-2 py-2 text-sm text-slate-400">
-                <span className="inline-block w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
+              <div className="flex items-center gap-2 py-1.5 text-sm text-slate-400">
+                <span className="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
                 <span>Thinking...</span>
               </div>
             )}
@@ -422,7 +530,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
         </div>
       )}
 
-      <div ref={bottomRef} className="h-4" />
+      <div className="h-6" />
     </div>
   );
 };

@@ -798,7 +798,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const activeMeta = SECTIONS.find((s) => s.id === activeSection) ?? SECTIONS[1];
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-[max(44px,calc(env(safe-area-inset-bottom)+24px))]">
+    <div className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-3 sm:pt-6 pb-[max(76px,calc(env(safe-area-inset-bottom)+56px))]">
       {/* Page Header */}
       <div className="flex items-center justify-between gap-4 pb-5 border-b border-transparent">
         <div className="flex items-center gap-3">

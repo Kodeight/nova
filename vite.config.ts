@@ -16,12 +16,13 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'favicon.ico',
-          'favicon-64.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
+          'nova-favicon.ico',
+          'nova-favicon-64.png',
+          'nova-apple-touch-icon.png',
+          'nova-pwa-192x192.png',
+          'nova-pwa-512x512.png',
+          'nova-pwa-maskable-512x512.png',
+          'nova-mark.png',
         ],
         manifest: {
           id: '/',
@@ -29,27 +30,27 @@ export default defineConfig(() => {
           short_name: 'Nova',
           description:
             'Meet Nova, your personal AI assistant. Have natural conversations, explore ideas, create, learn, and get things done with intelligent AI assistance.',
-          theme_color: '#071534',
-          background_color: '#05070C',
+          theme_color: '#0B0D12',
+          background_color: '#0B0D12',
           display: 'standalone',
           display_override: ['standalone', 'minimal-ui'],
           start_url: '/',
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/nova-pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/nova-pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/nova-pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
