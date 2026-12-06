@@ -38,7 +38,10 @@ interface ComposerProps {
   onSend: (overrideText?: string) => void;
   onStop: () => void;
   onOpenVoice: () => void;
-  onQuickImagePrompt: () => void;
+  imageMode?: boolean;
+  onToggleImageMode?: (next: boolean) => void;
+  onQuickImagePrompt?: () => void;
+  focusSignal?: number;
   isLight?: boolean;
   disabled?: boolean;
 }
@@ -57,37 +60,54 @@ const AttachmentPreviewCard: React.FC<AttachmentThumbnailCardProps> = ({
   onRetry,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const previewSrc = att.localPreviewUrl || att.uploaded?.previewUrl || att.uploaded?.url || '';
   const extLabel = getAttachmentExtensionLabel(att.name, att.mimeType);
 
   useEffect(() => {
     setImgFailed(false);
+    setImgLoaded(false);
   }, [previewSrc]);
 
   if (att.category === 'image') {
     return (
       <div
-        className={`group relative w-[60px] h-[60px] sm:w-16 sm:h-16 rounded-[12px] shrink-0 overflow-hidden select-none ${
+        className={`group relative w-[60px] h-[60px] sm:w-16 sm:h-16 rounded-[12px] shrink-0 overflow-hidden select-none nova-checkerboard ${
           att.status === 'error'
             ? isLight
-              ? 'bg-white/90 border border-[#FF3B30]/45'
-              : 'bg-[#1B1D26]/90 border border-[#FF453A]/45'
+              ? 'border border-[#FF3B30]/45'
+              : 'border border-[#FF453A]/45'
             : isLight
-              ? 'bg-slate-100 border border-slate-200/90'
-              : 'bg-[#13161F] border border-white/10'
+              ? 'border border-slate-200/90'
+              : 'border border-white/12'
         }`}
         title={att.name}
       >
         {previewSrc && !imgFailed ? (
-          <img
-            src={previewSrc}
-            alt={att.name}
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className={`w-full h-full object-cover block transition-opacity ${
-              att.status === 'uploading' ? 'opacity-65' : 'opacity-100'
-            }`}
-          />
+          <>
+            {!imgLoaded && (
+              <div
+                aria-hidden="true"
+                className={`absolute inset-0 animate-pulse ${
+                  isLight ? 'bg-slate-200/70' : 'bg-white/[0.06]'
+                }`}
+              />
+            )}
+            <img
+              src={previewSrc}
+              alt={att.name}
+              referrerPolicy="no-referrer"
+              onLoad={() => setImgLoaded(true)}
+              onError={() => setImgFailed(true)}
+              className={`w-full h-full object-contain block transition-opacity duration-150 ${
+                !imgLoaded
+                  ? 'opacity-0'
+                  : att.status === 'uploading'
+                    ? 'opacity-65'
+                    : 'opacity-100'
+              }`}
+            />
+          </>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center gap-0.5 px-1">
             <ImageIcon
@@ -272,7 +292,10 @@ export const Composer: React.FC<ComposerProps> = ({
   onSend,
   onStop,
   onOpenVoice,
+  imageMode = false,
+  onToggleImageMode,
   onQuickImagePrompt,
+  focusSignal = 0,
   isLight = false,
   disabled = false,
 }) => {
@@ -310,7 +333,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const micBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const sendBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
   const stopBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
-  const stopDictationBtnRef = useElasticInteractive<HTMLButtonElement>({ pressScale: 0.9, pressSquish: 0.08 });
+  const stopDictationBtnRef = useElasticInteractive<HTMLButtonElement>({
+    pressScale: 0.9,
+    pressSquish: 0.08,
+    ripple: false,
+    sheen: false,
+  });
 
   // Auto-resize textarea naturally as user types or live dictation streams in
   useEffect(() => {
@@ -331,6 +359,13 @@ export const Composer: React.FC<ComposerProps> = ({
     window.addEventListener('click', handleClick);
     return () => window.removeEventListener('click', handleClick);
   }, [menuOpen]);
+
+  // Focus composer input when Create image mode or focusSignal triggers
+  useEffect(() => {
+    if (focusSignal > 0) {
+      focusInputAtEnd();
+    }
+  }, [focusSignal]);
 
   const hasText = value.trim().length > 0;
   const hasUploading = attachments.some((att) => att.status === 'uploading');
@@ -370,7 +405,9 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleStopDictationClick = () => {
     focusInputAtEnd();
-    void dictation.stopDictation();
+    void dictation.stopDictation().then(() => {
+      focusInputAtEnd();
+    });
   };
 
   const handleSendFromComposer = async () => {
@@ -467,27 +504,66 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               onClick={() => {
                 setMenuOpen(false);
-                onQuickImagePrompt();
+                if (onToggleImageMode) {
+                  onToggleImageMode(!imageMode);
+                } else {
+                  onQuickImagePrompt?.();
+                }
               }}
               className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 rounded-xl text-sm transition-colors text-left cursor-pointer ${
-                isLight ? 'hover:bg-slate-100' : 'hover:bg-white/8'
+                imageMode
+                  ? isLight
+                    ? 'bg-blue-50 text-blue-700 font-medium'
+                    : 'bg-blue-500/15 text-blue-300 font-medium'
+                  : isLight
+                    ? 'hover:bg-slate-100'
+                    : 'hover:bg-white/8'
               }`}
             >
               <ImageIcon className="w-4 h-4 shrink-0" />
-              <span>Generate image</span>
+              <span>{imageMode ? 'Exit image mode' : 'Generate image'}</span>
             </button>
           </div>
         )}
 
         <NovaGlassBar
           isLight={isLight}
-          borderRadius={hasAttachments || isDictating ? 28 : 50}
+          borderRadius={hasAttachments || isDictating || imageMode ? 28 : 50}
           className={`w-full transition-shadow ${
             isLight
               ? 'shadow-[0_6px_18px_rgba(15,23,42,0.07)]'
               : 'shadow-[0_10px_28px_rgba(0,0,0,0.34)]'
           }`}
         >
+          {/* Active Inline Image Mode Indicator */}
+          {imageMode && (
+            <div className={`px-3.5 ${hasAttachments ? 'pt-2.5' : 'pt-2.5'} pb-0.5 flex items-center gap-2`}>
+              <span
+                className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full text-xs font-medium border ${
+                  isLight
+                    ? 'bg-blue-50 border-blue-200 text-blue-700'
+                    : 'bg-blue-500/15 border-blue-400/30 text-blue-200'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Create image</span>
+                <button
+                  type="button"
+                  onClick={() => onToggleImageMode?.(false)}
+                  className={`w-4 h-4 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    isLight
+                      ? 'hover:bg-blue-200/70 text-blue-700'
+                      : 'hover:bg-white/15 text-blue-200'
+                  }`}
+                  aria-label="Exit image creation mode"
+                  title="Exit image creation mode"
+                >
+                  <X className="w-3 h-3" strokeWidth={2.5} />
+                </button>
+              </span>
+            </div>
+          )}
+
           {/* Gemini-Style Horizontal Attachment Preview Strip (Inside Composer Top) */}
           {hasAttachments && (
             <div
@@ -587,7 +663,13 @@ export const Composer: React.FC<ComposerProps> = ({
               }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
-              placeholder={isDictating ? 'Speak now — words appear here...' : 'Ask anything...'}
+              placeholder={
+                isDictating
+                  ? 'Speak now — words appear here...'
+                  : imageMode
+                    ? 'Describe the image to create or edit...'
+                    : 'Ask anything...'
+              }
               aria-label="Message"
               className={`self-center flex-1 resize-none bg-transparent border-0 outline-none py-2.5 px-1 text-[15px] leading-6 max-h-[150px] nova-scroll ${
                 isLight
@@ -605,15 +687,15 @@ export const Composer: React.FC<ComposerProps> = ({
                     type="button"
                     onClick={handleStopDictationClick}
                     disabled={dictation.status === 'finalizing'}
-                    className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                    className={`min-h-[42px] min-w-[42px] flex items-center justify-center bg-transparent transition-opacity cursor-pointer disabled:opacity-40 ${
                       isLight
-                        ? 'bg-slate-900/6 text-slate-800 hover:text-slate-950 hover:bg-slate-900/12'
-                        : 'bg-white/10 text-white hover:bg-white/18'
+                        ? 'text-slate-800 hover:text-slate-950 hover:opacity-80'
+                        : 'text-white hover:opacity-80'
                     }`}
                     aria-label="Stop recording and keep typing"
                     title="Stop recording & keep editing"
                   >
-                    <Square className="w-4 h-4 fill-current" />
+                    <Square className="w-[18px] h-[18px]" strokeWidth={2} />
                   </button>
                   <button
                     ref={sendBtnRef}

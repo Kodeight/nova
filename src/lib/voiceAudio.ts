@@ -81,12 +81,18 @@ export function unlockVoiceOutputContext(): AudioContext | null {
 
 export function unlockVoiceInputContext(): AudioContext | null {
   if (!sharedInputCtx || sharedInputCtx.state === 'closed') {
-    sharedInputCtx = createSafeAudioContext(16000);
+    sharedInputCtx = createSafeAudioContext();
   }
   const ctx = sharedInputCtx;
   if (!ctx) return null;
 
-  nudgeAudioContextUnlock(ctx);
+  try {
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+  } catch {
+    // Ignore resume failures outside user gesture
+  }
   return ctx;
 }
 
@@ -108,7 +114,7 @@ export function getVoiceOutputContext(): AudioContext | null {
 
 export function getVoiceInputContext(): AudioContext | null {
   if (!sharedInputCtx || sharedInputCtx.state === 'closed') {
-    sharedInputCtx = createSafeAudioContext(16000);
+    sharedInputCtx = createSafeAudioContext();
   }
   return sharedInputCtx;
 }

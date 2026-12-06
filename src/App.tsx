@@ -18,7 +18,6 @@ import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { AuthView } from './components/AuthView';
 import { ChatThread } from './components/ChatThread';
 import { Composer } from './components/Composer';
-import { CreateImageView } from './components/CreateImageView';
 import { MemoryView } from './components/MemoryView';
 import { ProjectsView } from './components/ProjectsView';
 import { ReconnectionScreen } from './components/ReconnectionScreen';
@@ -156,7 +155,6 @@ export default function App() {
   const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
 
   const [settings, setSettings] = useState<NovaSettings>(DEFAULT_SETTINGS);
-  const [imageCap, setImageCap] = useState<{ available: boolean }>({ available: true });
   const [voiceLiveWebSocket, setVoiceLiveWebSocket] = useState<boolean>(true);
   const [voiceServerAvailable, setVoiceServerAvailable] = useState<boolean>(true);
 
@@ -184,6 +182,7 @@ export default function App() {
 
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
+  const [streamingStatus, setStreamingStatus] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
@@ -220,7 +219,8 @@ export default function App() {
   }, [activeConversationId]);
 
   const [voiceOpen, setVoiceOpen] = useState(false);
-  const [createInitialPrompt, setCreateInitialPrompt] = useState('');
+  const [composerImageMode, setComposerImageMode] = useState(false);
+  const [composerFocusTick, setComposerFocusTick] = useState(0);
 
   const revokeLocalPreviewUrl = useCallback((url?: string | null) => {
     if (!url) return;
@@ -330,7 +330,8 @@ export default function App() {
       setPendingAttachments([]);
       setComposerText('');
       setSearchQuery('');
-      setCreateInitialPrompt('');
+      setComposerImageMode(false);
+      setStreamingStatus(null);
       setErrorBanner(null);
       setStreamingText('');
       setIsStreaming(false);
@@ -603,14 +604,10 @@ export default function App() {
       }
       if (pRes.ok) {
         const pData = (await pRes.json()) as {
-          imageGeneration: { available: boolean };
           voiceLiveAvailable?: boolean;
           voiceLiveWebSocket?: boolean;
         };
         if (activeUserIdRef.current !== targetUserId) return true;
-        if (pData.imageGeneration) {
-          setImageCap({ available: Boolean(pData.imageGeneration.available) });
-        }
         if (typeof pData.voiceLiveAvailable === 'boolean') {
           setVoiceServerAvailable(pData.voiceLiveAvailable);
         }
@@ -1170,11 +1167,14 @@ export default function App() {
     attachmentIds?: string[];
     editMessageId?: string;
     regenerateFromMessageId?: string;
+    imageMode?: boolean;
+    priorMessagesOverride?: MessageItem[];
   }) => {
     if (isStreaming || !authUser) return;
     setErrorBanner(null);
     setIsStreaming(true);
     setStreamingText('');
+    setStreamingStatus(payload.imageMode ? 'Creating image...' : null);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -1196,18 +1196,44 @@ export default function App() {
       }, 45_000);
     };
 
+    const serializeTempPriorMessages = (sourceMessages: MessageItem[]) => {
+      const sliced = sourceMessages.slice(-24);
+      const dataUrlFlags = new Array(sliced.length).fill(false);
+      let remainingDataUrls = 2;
+      for (let i = sliced.length - 1; i >= 0 && remainingDataUrls > 0; i--) {
+        if (sliced[i]?.generatedImages?.length) {
+          dataUrlFlags[i] = true;
+          remainingDataUrls--;
+        }
+      }
+      return sliced.map((m, idx) => ({
+        role: m.role,
+        content: m.content,
+        attachmentIds: (m.attachments || []).map((a) => a.id),
+        generatedImages: (m.generatedImages || []).map((g) => ({
+          id: g.id,
+          prompt: g.prompt,
+          dataUrl:
+            dataUrlFlags[idx] && typeof g.url === 'string' && g.url.startsWith('data:image/')
+              ? g.url
+              : undefined,
+        })),
+      }));
+    };
+
     try {
       resetIdleWatchdog();
+      const { priorMessagesOverride, ...requestBody } = payload;
       const res = await apiFetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          ...payload,
+          ...requestBody,
           projectId: activeProjectId,
           isTemporaryChat,
           priorMessages: isTemporaryChat
-            ? messages.map((m) => ({ role: m.role, content: m.content }))
+            ? serializeTempPriorMessages(priorMessagesOverride ?? messages)
             : undefined,
         }),
       });
@@ -1288,10 +1314,13 @@ export default function App() {
                   return [...filtered, parsed.userMessage!];
                 });
               }
+            } else if (parsed.type === 'status' && parsed.text) {
+              setStreamingStatus(parsed.text);
             } else if (parsed.type === 'retry_reset') {
               accumulatedText = '';
               setStreamingText('');
             } else if (parsed.type === 'delta' && parsed.text) {
+              setStreamingStatus(null);
               accumulatedText += parsed.text;
               setStreamingText(accumulatedText);
             } else if (parsed.type === 'grounding' && parsed.sources) {
@@ -1305,12 +1334,14 @@ export default function App() {
                 return [...prev, parsed.assistantMessage!];
               });
               setStreamingText('');
+              setStreamingStatus(null);
               bgReconnRef.current?.stop();
               if (!isTemporaryChat) {
                 loadConversations(searchQuery);
                 loadMemories();
               }
             } else if (parsed.type === 'error') {
+              setStreamingStatus(null);
               setErrorBanner(parsed.message || 'Unable to generate a response right now.');
             }
           } catch {
@@ -1389,6 +1420,7 @@ export default function App() {
       }
       setIsStreaming(false);
       setStreamingText('');
+      setStreamingStatus(null);
       abortControllerRef.current = null;
       loadSettingsAndCapabilities();
     }
@@ -1402,6 +1434,7 @@ export default function App() {
     const attIds = readyAttachments.map((a) => a.id);
     if (hasUploading || (!text && attIds.length === 0)) return;
 
+    const useImageMode = composerImageMode;
     const optimisticId = `optimistic-${Date.now()}`;
     const clientConversationId = activeConversationId || crypto.randomUUID();
     const clientMessageId = crypto.randomUUID();
@@ -1411,7 +1444,7 @@ export default function App() {
       id: optimisticId,
       conversationId: clientConversationId,
       role: 'user',
-      content: text || 'Analyze the attached file(s).',
+      content: text || (useImageMode ? 'Edit or refine this image.' : 'Analyze the attached file(s).'),
       attachments: readyAttachments,
       providerId: null,
       modelId: null,
@@ -1430,6 +1463,7 @@ export default function App() {
 
     setMessages((prev) => [...prev, optimisticUser]);
     setComposerText('');
+    setComposerImageMode(false);
     setPendingAttachments((prev) => prev.filter((item) => !sentIds.has(item.localId)));
     setActiveView('chat');
 
@@ -1439,6 +1473,7 @@ export default function App() {
       clientMessageId,
       content: text,
       attachmentIds: attIds,
+      imageMode: useImageMode,
     });
   };
 
@@ -1447,8 +1482,22 @@ export default function App() {
   };
 
   const handleRegenerate = async (assistantMessageId: string) => {
-    if (!activeConversationId || isStreaming) return;
+    if ((!activeConversationId && !isTemporaryChat) || isStreaming) return;
     const idx = messages.findIndex((m) => m.id === assistantMessageId);
+    if (isTemporaryChat) {
+      const priorSlice = idx !== -1 ? messages.slice(0, idx) : messages;
+      const lastUserIdx = [...priorSlice].reverse().findIndex((m) => m.role === 'user');
+      if (lastUserIdx === -1) return;
+      const actualUserIdx = priorSlice.length - 1 - lastUserIdx;
+      const targetUser = priorSlice[actualUserIdx];
+      setMessages(priorSlice.slice(0, actualUserIdx));
+      await streamRequest({
+        content: targetUser.content,
+        attachmentIds: targetUser.attachments.map((a) => a.id),
+        priorMessagesOverride: priorSlice.slice(0, actualUserIdx),
+      });
+      return;
+    }
     if (idx !== -1) {
       setMessages((prev) => prev.slice(0, idx));
     }
@@ -1459,8 +1508,19 @@ export default function App() {
   };
 
   const handleEditUserMessage = async (messageId: string, newContent: string) => {
-    if (!activeConversationId || isStreaming) return;
+    if ((!activeConversationId && !isTemporaryChat) || isStreaming) return;
     const idx = messages.findIndex((m) => m.id === messageId);
+    if (isTemporaryChat) {
+      const originalMsg = idx !== -1 ? messages[idx] : null;
+      const priorSlice = idx !== -1 ? messages.slice(0, idx) : [];
+      setMessages(priorSlice);
+      await streamRequest({
+        content: newContent,
+        attachmentIds: originalMsg?.attachments.map((a) => a.id) ?? [],
+        priorMessagesOverride: priorSlice,
+      });
+      return;
+    }
     if (idx !== -1) {
       setMessages((prev) => prev.slice(0, idx));
     }
@@ -1477,7 +1537,6 @@ export default function App() {
     const actualIdx = messages.length - 1 - lastUserIdx;
     const lastUser = messages[actualIdx];
     setErrorBanner(null);
-    // Remove any trailing interrupted/partial assistant messages before retrying
     setMessages((prev) => prev.slice(0, actualIdx + 1));
 
     const tracked = pendingSendIdsRef.current.get(lastUser.id);
@@ -1488,6 +1547,7 @@ export default function App() {
       content: lastUser.content,
       attachmentIds: lastUser.attachments.map((a) => a.id),
       editMessageId: lastUser.id.startsWith('optimistic-') ? undefined : lastUser.id,
+      priorMessagesOverride: isTemporaryChat ? messages.slice(0, actualIdx) : undefined,
     });
   };
 
@@ -1659,15 +1719,32 @@ export default function App() {
       <Sidebar
         key={`sidebar-${authUser.id}`}
         user={authUser}
+        displayName={displayName}
         onSignOut={handleSignOut}
         openMobile={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         desktopCollapsed={desktopSidebarCollapsed}
         onToggleDesktopCollapsed={() => setDesktopSidebarCollapsed((c) => !c)}
         activeView={activeView}
+        imageModeActive={composerImageMode}
         onSelectView={(view) => {
           setVoiceOpen(false);
+          if (view === 'create') {
+            setActiveView('chat');
+            setComposerImageMode(true);
+            setComposerFocusTick((n) => n + 1);
+            return;
+          }
+          if (view === 'chat') {
+            setComposerImageMode(false);
+          }
           setActiveView(view);
+        }}
+        onStartImageCreate={() => {
+          setVoiceOpen(false);
+          setActiveView('chat');
+          setComposerImageMode(true);
+          setComposerFocusTick((n) => n + 1);
         }}
         onOpenSettings={(section) => {
           setVoiceOpen(false);
@@ -1819,15 +1896,6 @@ export default function App() {
                 setActiveProjectId(projId);
                 handleNewConversation();
               }}
-              isLight={isLight}
-            />
-          )}
-
-          {activeView === 'create' && (
-            <CreateImageView
-              key={`create-${authUser.id}`}
-              imageCapability={imageCap}
-              initialPrompt={createInitialPrompt}
               isLight={isLight}
             />
           )}
@@ -1996,7 +2064,9 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         if (s.action === 'create') {
-                          setActiveView('create');
+                          setActiveView('chat');
+                          setComposerImageMode(true);
+                          setComposerFocusTick((n) => n + 1);
                         } else if (s.action === 'temporary') {
                           startTemporaryChat();
                         } else {
@@ -2025,6 +2095,7 @@ export default function App() {
               key={`chat-${authUser.id}`}
               messages={messages}
               streamingText={streamingText}
+              streamingStatus={streamingStatus}
               isStreaming={isStreaming}
               errorBanner={errorBanner}
               onRetryLast={handleRetryLast}
@@ -2061,10 +2132,14 @@ export default function App() {
               unlockVoiceContexts();
               setVoiceOpen(true);
             }}
-            onQuickImagePrompt={() => {
-              setCreateInitialPrompt(composerText.trim());
-              setActiveView('create');
+            imageMode={composerImageMode}
+            onToggleImageMode={(next) => {
+              setComposerImageMode(next);
+              if (next) {
+                setComposerFocusTick((n) => n + 1);
+              }
             }}
+            focusSignal={composerFocusTick}
             isLight={isLight}
             disabled={!isOnline}
           />

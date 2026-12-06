@@ -65,17 +65,24 @@ import {
 } from './db.ts';
 import {
   buildAttachmentPartsForPrompt,
+  loadUserImageInlinePart,
   processUploadedFile,
 } from './files.ts';
 import { getGeminiClient, getGeminiTtsClient } from './gemini.ts';
-import { generateFreeImage, getFreeImageGenCapabilities } from './images.ts';
 import {
+  generateFreeImage,
+  getFreeImageGenCapabilities,
+  type GenerateImageOptions,
+} from './images.ts';
+import {
+  buildEnrichedChatTurns,
   buildNovaSystemInstruction,
   buildTurnsWithTokenBudget,
   embedText,
   maybeExtractMemories,
   retrieveRelevantMemories,
   summarizeOlderMessagesIfNeeded,
+  type ContextMessageInput,
 } from './memory.ts';
 import {
   discoverAndProbeProviders,
@@ -107,7 +114,7 @@ const upload = multer({
 
 export const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Health check
 app.get('/api/health', async (_req, res) => {
@@ -794,14 +801,24 @@ app.delete('/api/files/:id', requireAuth, async (req: AuthenticatedRequest, res)
 // Modular Free Image Generation
 app.post('/api/images/generate', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
-  const { prompt, conversationId } = req.body ?? {};
+  const { prompt, conversationId, temporary, aspectRatio, referenceAttachmentIds } = req.body ?? {};
   if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
     res.status(400).json({ error: 'Image prompt is required.' });
     return;
   }
+  const isTemp = Boolean(temporary);
   try {
-    const generated = await generateFreeImage(userId, prompt);
-    if (conversationId && typeof conversationId === 'string') {
+    const referenceImages = Array.isArray(referenceAttachmentIds)
+      ? referenceAttachmentIds
+          .map((id) => loadUserImageInlinePart(userId, String(id)))
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+      : undefined;
+    const generated = await generateFreeImage(userId, prompt, {
+      temporary: isTemp,
+      aspectRatio: typeof aspectRatio === 'string' ? (aspectRatio as GenerateImageOptions['aspectRatio']) : undefined,
+      referenceImages,
+    });
+    if (!isTemp && conversationId && typeof conversationId === 'string') {
       const conv = getConversation(conversationId, userId);
       if (conv) {
         createMessage(userId, {
@@ -824,6 +841,7 @@ app.post('/api/images/generate', requireAuth, async (req: AuthenticatedRequest, 
             },
           ],
         });
+        await flushMongoPersistence();
       }
     }
     res.json(generated);
@@ -868,6 +886,107 @@ function isGeminiConfigAuthError(err: unknown): boolean {
   );
 }
 
+function cleanTranscriptOutput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (
+    /^(?:EMPTY|""|''|\[(?:silence|noise|inaudible|no speech|music|blank_audio|empty)\]|\((?:silence|noise|inaudible|no speech|empty)\))$/i.test(
+      trimmed
+    )
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+async function transcribeWithFallbackProviders(
+  audioBuf: Buffer,
+  cleanMime: string,
+  originalName = 'voice.wav'
+): Promise<{ text: string } | null> {
+  // Fallback 1: OVHcloud AI Endpoints Whisper (keyless public tier)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14_000);
+    const fd = new FormData();
+    const ext = cleanMime.includes('wav')
+      ? 'wav'
+      : cleanMime.includes('mp4') || cleanMime.includes('m4a')
+        ? 'm4a'
+        : cleanMime.includes('ogg')
+          ? 'ogg'
+          : cleanMime.includes('mpeg') || cleanMime.includes('mp3')
+            ? 'mp3'
+            : 'webm';
+    fd.append('file', new Blob([new Uint8Array(audioBuf)], { type: cleanMime }), originalName || `voice.${ext}`);
+    fd.append('model', 'whisper-large-v3-turbo');
+
+    const res = await fetch('https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/audio/transcriptions', {
+      method: 'POST',
+      signal: controller.signal,
+      body: fd,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const json = (await res.json()) as { text?: string };
+      return { text: cleanTranscriptOutput(json.text ?? '') };
+    }
+  } catch {
+    // Continue to next keyless fallback
+  }
+
+  // Fallback 2: Kilo AI Gateway Nemotron Omni (keyless free pool, supports wav & mp3 input_audio)
+  const audioFormat = cleanMime.includes('wav')
+    ? 'wav'
+    : cleanMime.includes('mp3') || cleanMime.includes('mpeg')
+      ? 'mp3'
+      : null;
+  if (audioFormat) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      const res = await fetch('https://api.kilo.ai/api/gateway/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free',
+          messages: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'input_audio',
+                  input_audio: {
+                    data: audioBuf.toString('base64'),
+                    format: audioFormat,
+                  },
+                },
+                {
+                  type: 'text',
+                  text: 'Transcribe the spoken speech accurately in its original language. Return only the spoken words with natural punctuation. If there is only silence or background noise with no clear speech, return an empty string.',
+                },
+              ],
+            },
+          ],
+        }),
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const json = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string | null } }>;
+        };
+        const content = json.choices?.[0]?.message?.content ?? '';
+        return { text: cleanTranscriptOutput(content) };
+      }
+    } catch {
+      // Fall through to unavailable response
+    }
+  }
+
+  return null;
+}
+
 // Audio Transcription & TTS endpoints
 app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (req, res) => {
   const file = req.file;
@@ -877,52 +996,57 @@ app.post('/api/audio/transcribe', requireAuth, upload.single('audio'), async (re
   }
   const ai = getGeminiClient();
   try {
-    if (!ai) {
-      res.status(503).json({ error: 'Voice transcription is temporarily unavailable.' });
-      return;
-    }
     const audioBuf = fs.readFileSync(file.path);
     if (!audioBuf || audioBuf.length < 100) {
       res.json({ text: '' });
       return;
     }
     const cleanMime = (file.mimetype || 'audio/wav').split(';')[0].trim() || 'audio/wav';
-    const parts = [
-      {
-        inlineData: {
-          mimeType: cleanMime,
-          data: audioBuf.toString('base64'),
-        },
-      },
-      {
-        text: 'Transcribe the spoken speech accurately in its original language. Return only the spoken words with natural punctuation. If there is only silence or background noise with no clear speech, return an empty string.',
-      },
-    ];
 
-    let result;
-    try {
-      result = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: { parts },
-      });
-    } catch (primaryErr) {
-      if (isGeminiConfigAuthError(primaryErr)) {
-        res.status(503).json({ error: 'Voice transcription is temporarily unavailable.' });
+    if (ai) {
+      const parts = [
+        {
+          inlineData: {
+            mimeType: cleanMime,
+            data: audioBuf.toString('base64'),
+          },
+        },
+        {
+          text: 'Transcribe the spoken speech accurately in its original language. Return only the spoken words with natural punctuation. If there is only silence or background noise with no clear speech, return an empty string.',
+        },
+      ];
+
+      try {
+        let result;
+        try {
+          result = await ai.models.generateContent({
+            model: 'gemini-3.5-transcribe',
+            contents: { parts },
+          });
+        } catch (primaryErr) {
+          if (isGeminiConfigAuthError(primaryErr)) {
+            throw primaryErr;
+          }
+          result = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: { parts },
+          });
+        }
+
+        res.json({ text: cleanTranscriptOutput(result.text ?? '') });
         return;
+      } catch {
+        // Fall through to keyless audio transcription fallback
       }
-      result = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-      });
     }
 
-    const raw = (result.text ?? '').trim();
-    const cleaned = /^(?:\[(?:silence|noise|inaudible|no speech|music|blank_audio)\]|\((?:silence|noise|inaudible|no speech)\))$/i.test(
-      raw
-    )
-      ? ''
-      : raw;
-    res.json({ text: cleaned });
+    const fallback = await transcribeWithFallbackProviders(audioBuf, cleanMime, file.originalname);
+    if (fallback !== null) {
+      res.json(fallback);
+      return;
+    }
+
+    res.status(503).json({ error: 'Voice transcription is temporarily unavailable.' });
   } catch (err) {
     if (isGeminiConfigAuthError(err)) {
       res.status(503).json({ error: 'Voice transcription is temporarily unavailable.' });
@@ -1088,6 +1212,106 @@ app.post('/api/audio/tts/stream', requireAuth, async (req: AuthenticatedRequest,
   }
 });
 
+function detectAspectRatioHint(text: string): GenerateImageOptions['aspectRatio'] | undefined {
+  if (/\b16\s*[:x×]\s*9\b|\bwidescreen\b|\blandscape\b/i.test(text)) return '16:9';
+  if (/\b9\s*[:x×]\s*16\b|\bvertical\b|\bportrait\b|\bwallpaper\b/i.test(text)) return '9:16';
+  if (/\b4\s*[:x×]\s*3\b/i.test(text)) return '4:3';
+  if (/\b3\s*[:x×]\s*4\b/i.test(text)) return '3:4';
+  if (/\b1\s*[:x×]\s*1\b|\bsquare\b/i.test(text)) return '1:1';
+  return undefined;
+}
+
+function isTechnicalCodeRequest(text: string): boolean {
+  return /\b(how\s+(?:do|to|can)|code|python|javascript|typescript|react|html|css|svg|canvas|api|library|sdk|function|script|prompt\s+(?:for|idea)|explain|tutorial|debug|error)\b/i.test(
+    text
+  );
+}
+
+function isImageEditIntent(text: string): boolean {
+  if (!text.trim() || isTechnicalCodeRequest(text)) return false;
+  return /\b(edit|modify|change|update|adjust|restyle|colorize|replace|remove|add|put|turn\s+(?:it|this|that|the)|make\s+(?:it|this|that|the)|give\s+(?:it|him|her|them)|same\s+(?:image|picture|photo)|this\s+(?:image|picture|photo)|that\s+(?:image|picture|photo)|previous\s+(?:image|picture|photo)|last\s+(?:image|picture|photo))\b/i.test(
+    text
+  );
+}
+
+function detectInlineImageRequest(
+  userText: string,
+  opts: {
+    explicitImageMode: boolean;
+    hasCurrentImageAttachment: boolean;
+    hasRecentImages: boolean;
+  }
+): {
+  isImageRequest: boolean;
+  isEdit: boolean;
+  cleanPrompt: string;
+  aspectRatio: GenerateImageOptions['aspectRatio'];
+} {
+  const trimmed = userText.trim();
+  const aspectRatio = detectAspectRatioHint(trimmed);
+
+  if (opts.explicitImageMode) {
+    const cleanPrompt =
+      trimmed.replace(/^\/imagine\s+/i, '').trim() ||
+      (opts.hasCurrentImageAttachment ? 'Enhance and refine this image' : '');
+    return {
+      isImageRequest: Boolean(cleanPrompt),
+      isEdit: opts.hasCurrentImageAttachment || (opts.hasRecentImages && isImageEditIntent(trimmed)),
+      cleanPrompt,
+      aspectRatio,
+    };
+  }
+
+  if (/^\/imagine\s+/i.test(trimmed)) {
+    const cleanPrompt = trimmed.replace(/^\/imagine\s+/i, '').trim();
+    return {
+      isImageRequest: Boolean(cleanPrompt),
+      isEdit: opts.hasCurrentImageAttachment || (opts.hasRecentImages && isImageEditIntent(cleanPrompt)),
+      cleanPrompt,
+      aspectRatio,
+    };
+  }
+
+  if (isTechnicalCodeRequest(trimmed)) {
+    return { isImageRequest: false, isEdit: false, cleanPrompt: trimmed, aspectRatio };
+  }
+
+  const createMatch = trimmed.match(
+    /^(?:please\s+)?(?:can\s+you\s+|could\s+you\s+|would\s+you\s+)?(?:generate|create|make|draw|paint|render|illustrate|design|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|photograph|illustration|artwork|drawing|painting|portrait|wallpaper|poster|logo|icon)(?:\s+of|\s+for|\s+showing|\s*:)?\s*(.+)$/i
+  );
+  if (createMatch?.[1]?.trim()) {
+    const promptBody = createMatch[1].trim();
+    return {
+      isImageRequest: true,
+      isEdit: opts.hasCurrentImageAttachment || (opts.hasRecentImages && isImageEditIntent(trimmed)),
+      cleanPrompt: promptBody,
+      aspectRatio,
+    };
+  }
+
+  if (opts.hasRecentImages || opts.hasCurrentImageAttachment) {
+    const directEditMatch = trimmed.match(
+      /^(?:please\s+)?(?:can\s+you\s+|could\s+you\s+)?(?:edit|modify|restyle|colorize|regenerate|update|adjust|change|replace|remove|add\s+(?:a|an|the|some)|make\s+(?:it|this|that|the)|turn\s+(?:it|this|that|the))\s+(.+)$/i
+    );
+    if (directEditMatch?.[1]?.trim()) {
+      return {
+        isImageRequest: true,
+        isEdit: true,
+        cleanPrompt: trimmed,
+        aspectRatio,
+      };
+    }
+  }
+
+  return { isImageRequest: false, isEdit: false, cleanPrompt: trimmed, aspectRatio };
+}
+
+function referencesVisualContext(userText: string): boolean {
+  return /\b(image|picture|photo|screenshot|drawing|illustration|artwork|logo|icon|color|colour|background|text\s+in|what\s+is\s+(?:this|that|in)|it|this|that|earlier|previous|above|generated)\b/i.test(
+    userText
+  );
+}
+
 // Streaming Chat Endpoint (SSE) scoped per authenticated user
 app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
@@ -1102,12 +1326,14 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
       regenerateFromMessageId,
       projectId,
       voiceMode,
+      imageMode,
       isTemporaryChat: reqIsTemp,
       temporaryChat,
       priorMessages,
     } = req.body ?? {};
 
     const isTemp = Boolean(reqIsTemp || temporaryChat);
+    const explicitImageMode = Boolean(imageMode);
 
     const abortController = new AbortController();
     res.on('close', () => {
@@ -1163,7 +1389,7 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
       let userText = typeof content === 'string' ? content.trim() : '';
       let activeAttachmentIds: string[] = Array.isArray(attachmentIds) ? attachmentIds : [];
 
-    if (editMessageId && typeof editMessageId === 'string') {
+    if (!isTemp && editMessageId && typeof editMessageId === 'string') {
       const targetMsg = getMessage(editMessageId, userId);
       if (targetMsg && targetMsg.conversationId === conversation.id) {
         if (activeAttachmentIds.length === 0 && targetMsg.attachments.length > 0) {
@@ -1171,7 +1397,7 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
         }
         deleteMessagesFrom(conversation.id, userId, targetMsg.createdAt);
       }
-    } else if (regenerateFromMessageId && typeof regenerateFromMessageId === 'string') {
+    } else if (!isTemp && regenerateFromMessageId && typeof regenerateFromMessageId === 'string') {
       const targetAssistantMsg = getMessage(regenerateFromMessageId, userId);
       if (targetAssistantMsg && targetAssistantMsg.conversationId === conversation.id) {
         deleteMessagesFrom(conversation.id, userId, targetAssistantMsg.createdAt);
@@ -1274,20 +1500,37 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
       userMessage: savedUserMsg,
     });
 
-    let turns: ChatTurnInput[];
+    let contextMessages: ContextMessageInput[] = [];
     let conversationSummary = '';
 
     if (isTemp) {
-      const tempTurns: ChatTurnInput[] = [];
       if (Array.isArray(priorMessages)) {
-        for (const pm of priorMessages.slice(-20)) {
+        for (const pm of priorMessages.slice(-24)) {
           if (pm && (pm.role === 'user' || pm.role === 'assistant')) {
-            tempTurns.push({ role: pm.role, text: String(pm.content || '').slice(0, 10000) });
+            contextMessages.push({
+              role: pm.role,
+              content: String(pm.content || '').slice(0, 12_000),
+              attachmentIds: Array.isArray(pm.attachmentIds)
+                ? pm.attachmentIds.map((id: unknown) => String(id))
+                : [],
+              generatedImages: Array.isArray(pm.generatedImages)
+                ? pm.generatedImages.slice(0, 4).map((g: { id?: unknown; prompt?: unknown; dataUrl?: unknown }) => ({
+                    id: typeof g?.id === 'string' ? g.id : undefined,
+                    prompt: typeof g?.prompt === 'string' ? g.prompt.slice(0, 1000) : undefined,
+                    dataUrl: typeof g?.dataUrl === 'string' ? g.dataUrl : undefined,
+                  }))
+                : [],
+            });
           }
         }
       }
-      tempTurns.push({ role: 'user', text: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).') });
-      turns = tempTurns;
+      if (!regenerateFromMessageId) {
+        contextMessages.push({
+          role: 'user',
+          content: userText || (isAudioOnly ? 'Voice message' : 'Analyze the attached file(s).'),
+          attachmentIds: activeAttachmentIds,
+        });
+      }
     } else {
       const allMsgs = listMessages(conversation.id, userId);
       const { summary, recentMessages } = await summarizeOlderMessagesIfNeeded(
@@ -1296,7 +1539,104 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
         allMsgs
       );
       conversationSummary = summary;
-      turns = buildTurnsWithTokenBudget(recentMessages);
+      contextMessages = recentMessages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        attachmentIds: m.attachments.map((a) => a.id),
+        generatedImages: m.generatedImages.map((g) => ({
+          id: g.id,
+          prompt: g.prompt,
+        })),
+      }));
+    }
+
+    const enrichedContext = buildEnrichedChatTurns(userId, contextMessages);
+    const hasCurrentImageAttachment = attachmentRefs.some((a) => a.category === 'image');
+    const inlineImageIntent = detectInlineImageRequest(userText, {
+      explicitImageMode,
+      hasCurrentImageAttachment,
+      hasRecentImages: enrichedContext.recentImagesForEdit.length > 0,
+    });
+
+    if (inlineImageIntent.isImageRequest) {
+      sendEvent({
+        type: 'status',
+        text: inlineImageIntent.isEdit ? 'Editing image...' : 'Creating image...',
+      });
+
+      const currentRefImages = attachmentRefs
+        .filter((a) => a.category === 'image')
+        .map((a) => loadUserImageInlinePart(userId, a.id))
+        .filter((part): part is NonNullable<typeof part> => Boolean(part))
+        .map((part) => ({
+          mimeType: part.mimeType,
+          base64Data: part.base64Data,
+        }));
+
+      const referenceImages = inlineImageIntent.isEdit
+        ? currentRefImages.length > 0
+          ? currentRefImages
+          : enrichedContext.recentImagesForEdit.slice(0, 2)
+        : undefined;
+
+      const generated = await generateFreeImage(userId, inlineImageIntent.cleanPrompt, {
+        referenceImages,
+        temporary: isTemp,
+        aspectRatio: inlineImageIntent.aspectRatio,
+        isEdit: inlineImageIntent.isEdit,
+        onProgress: (statusText) => sendEvent({ type: 'status', text: statusText }),
+      });
+
+      const responseCaption = inlineImageIntent.isEdit
+        ? `Updated image: "${inlineImageIntent.cleanPrompt}"`
+        : `Generated image for: "${inlineImageIntent.cleanPrompt}"`;
+
+      const generatedImgRef = {
+        id: generated.id,
+        prompt: inlineImageIntent.cleanPrompt,
+        url: generated.url,
+        provider: generated.provider,
+      };
+
+      const savedAssistantMsg = isTemp
+        ? {
+            id: `temp-ast-${crypto.randomUUID()}`,
+            userId,
+            conversationId: 'temporary',
+            role: 'assistant' as const,
+            content: responseCaption,
+            providerId: generated.provider,
+            modelId: generated.provider,
+            grounding: [],
+            generatedImages: [generatedImgRef],
+            createdAt: Date.now(),
+          }
+        : createMessage(userId, {
+            conversationId: conversation.id,
+            role: 'assistant',
+            content: responseCaption,
+            providerId: generated.provider,
+            modelId: generated.provider,
+            generatedImages: [generatedImgRef],
+          });
+
+      if (!isTemp) {
+        await flushMongoPersistence();
+      }
+
+      sendEvent({
+        type: 'done',
+        assistantMessage: {
+          ...savedAssistantMsg,
+          providerId: null,
+          modelId: null,
+        },
+        conversationTitle: isTemp
+          ? 'Temporary Chat'
+          : (getConversation(conversation.id, userId)?.title ?? conversation.title),
+      });
+      res.end();
+      return;
     }
 
     const activeProject = !isTemp && conversation.projectId
@@ -1320,30 +1660,19 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
       voiceMode: Boolean(voiceMode),
     });
 
-    const attachmentBundle = buildAttachmentPartsForPrompt(userId, activeAttachmentIds);
-
-    if (turns.length > 0 && turns[turns.length - 1].role === 'user') {
-      const lastTurn = turns[turns.length - 1];
-      if (lastTurn.text === 'Voice message' && attachmentBundle.hasAudio) {
-        lastTurn.text = 'Please listen to the user’s attached voice message and respond directly and naturally.';
-      }
-      if (attachmentBundle.contextText) {
-        lastTurn.text = `${lastTurn.text}\n\n---\nAttached Context:\n${attachmentBundle.contextText}`;
-      }
-      if (attachmentBundle.inlineParts.length > 0) {
-        lastTurn.inlineParts = attachmentBundle.inlineParts;
-      }
-    }
+    const needsVisionForTurn =
+      enrichedContext.hasCurrentVision ||
+      (enrichedContext.hasRecentVision && referencesVisualContext(userText));
 
     const result = await streamChatWithOrchestration({
       systemInstruction,
-      turns,
+      turns: enrichedContext.turns.length > 0 ? enrichedContext.turns : buildTurnsWithTokenBudget([]),
       preferredProviderId: 'auto',
       autoFallback: true,
-      needsVision: attachmentBundle.hasVision,
-      needsVideo: attachmentBundle.hasVideo,
-      needsAudio: attachmentBundle.hasAudio,
-      hasExtractedFallbackText: Boolean(attachmentBundle.contextText.trim()),
+      needsVision: needsVisionForTurn,
+      needsVideo: enrichedContext.hasVideo,
+      needsAudio: enrichedContext.hasAudio,
+      hasExtractedFallbackText: enrichedContext.hasExtractedFallbackText,
       enableWebSearch: settings.enableWebSearch,
       signal: abortController.signal,
       onRetryReset: () => {
@@ -1410,7 +1739,9 @@ app.post('/api/chat/stream', requireAuth, async (req: AuthenticatedRequest, res)
     }
     const rawMsg = err instanceof Error ? err.message : '';
     const safeMsg =
-      rawMsg.startsWith('Image understanding is') || rawMsg.startsWith('Audio analysis is')
+      rawMsg.startsWith('Image understanding is') ||
+      rawMsg.startsWith('Audio analysis is') ||
+      rawMsg.startsWith('Image generation is')
         ? rawMsg
         : 'I’m temporarily unable to process this request. Please try again shortly.';
     sendEvent({ type: 'error', message: safeMsg });

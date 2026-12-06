@@ -99,6 +99,16 @@ function pickSupportedAudioMime(): { recorderMime: string; extension: string } {
   return { recorderMime: '', extension: 'webm' };
 }
 
+function detachRecognitionHandlers(rec: SpeechRecognitionInstance): void {
+  rec.onstart = null;
+  rec.onresult = null;
+  rec.onerror = null;
+  rec.onsoundstart = null;
+  rec.onspeechstart = null;
+  rec.onspeechend = null;
+  rec.onend = null;
+}
+
 interface UseLiveDictationOptions {
   currentText: string;
   onTranscriptChange: (nextText: string) => void;
@@ -132,6 +142,7 @@ export function useLiveDictation({
 
   const sessionIdRef = useRef(0);
   const activeRef = useRef(false);
+  const stoppingRef = useRef(false);
   const baseTextRef = useRef('');
   const lastEmittedTextRef = useRef('');
   const committedFinalRef = useRef('');
@@ -146,13 +157,13 @@ export function useLiveDictation({
   const timerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const retryTimerRef = useRef<number | null>(null);
-  const startFallbackTimerRef = useRef<number | null>(null);
+  const startWatchdogTimerRef = useRef<number | null>(null);
   const startedAtRef = useRef<number>(0);
   const speechPulseAtRef = useRef<number>(0);
   const chunkFlushTimerRef = useRef<number | null>(null);
   const fallbackBusyRef = useRef(false);
-  const lastTeardownAtRef = useRef<number>(0);
   const recStartedRef = useRef<boolean>(false);
+  const pendingTeardownRef = useRef<Promise<void> | null>(null);
 
   const emitTranscript = useCallback((nextText: string) => {
     lastEmittedTextRef.current = nextText;
@@ -190,9 +201,9 @@ export function useLiveDictation({
       window.clearTimeout(retryTimerRef.current);
       retryTimerRef.current = null;
     }
-    if (startFallbackTimerRef.current !== null) {
-      window.clearTimeout(startFallbackTimerRef.current);
-      startFallbackTimerRef.current = null;
+    if (startWatchdogTimerRef.current !== null) {
+      window.clearTimeout(startWatchdogTimerRef.current);
+      startWatchdogTimerRef.current = null;
     }
     if (meterRafRef.current !== null) {
       window.cancelAnimationFrame(meterRafRef.current);
@@ -208,7 +219,11 @@ export function useLiveDictation({
   const stopMediaTracks = useCallback(() => {
     if (mediaStreamRef.current) {
       for (const t of mediaStreamRef.current.getTracks()) {
-        t.stop();
+        try {
+          t.stop();
+        } catch {
+          // Ignore already stopped track
+        }
       }
       mediaStreamRef.current = null;
     }
@@ -223,7 +238,7 @@ export function useLiveDictation({
     }, 250);
   }, []);
 
-  // Gentle organic speech-activity level animation when Web Speech API owns the mic exclusively (e.g. iOS)
+  // Gentle organic speech-activity level animation when Web Speech API owns the mic exclusively
   const startActivityMeter = useCallback(() => {
     if (pulseTimerRef.current !== null) window.clearInterval(pulseTimerRef.current);
     pulseTimerRef.current = window.setInterval(() => {
@@ -246,6 +261,9 @@ export function useLiveDictation({
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
       audioCtxRef.current = ctx;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 128;
@@ -285,29 +303,51 @@ export function useLiveDictation({
   }, []);
 
   const teardownAll = useCallback(
-    (abortRecognition: boolean) => {
+    (abortRecognition: boolean): Promise<void> => {
       activeRef.current = false;
       fallbackBusyRef.current = false;
       stopMeterAndTimer();
 
       const rec = recognitionRef.current;
       recognitionRef.current = null;
+      const wasStarted = recStartedRef.current;
       recStartedRef.current = false;
+
+      let recWaitPromise = Promise.resolve();
       if (rec) {
-        lastTeardownAtRef.current = Date.now();
-        rec.onstart = null;
-        rec.onresult = null;
-        rec.onerror = null;
-        rec.onsoundstart = null;
-        rec.onspeechstart = null;
-        rec.onspeechend = null;
-        rec.onend = null;
-        try {
-          if (abortRecognition) rec.abort();
-          else rec.stop();
-        } catch {
-          // Ignore stop/abort race
-        }
+        recWaitPromise = new Promise<void>((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            detachRecognitionHandlers(rec);
+            resolve();
+          };
+          const guard = window.setTimeout(done, abortRecognition ? 240 : 320);
+          rec.onstart = null;
+          rec.onresult = null;
+          rec.onsoundstart = null;
+          rec.onspeechstart = null;
+          rec.onspeechend = null;
+          rec.onerror = () => {
+            window.clearTimeout(guard);
+            done();
+          };
+          rec.onend = () => {
+            window.clearTimeout(guard);
+            done();
+          };
+          try {
+            if (abortRecognition || !wasStarted) {
+              rec.abort();
+            } else {
+              rec.stop();
+            }
+          } catch {
+            window.clearTimeout(guard);
+            done();
+          }
+        });
       }
 
       const mr = mediaRecorderRef.current;
@@ -324,6 +364,14 @@ export function useLiveDictation({
         }
       }
       stopMediaTracks();
+
+      const tracked = recWaitPromise.finally(() => {
+        if (pendingTeardownRef.current === tracked) {
+          pendingTeardownRef.current = null;
+        }
+      });
+      pendingTeardownRef.current = tracked;
+      return tracked;
     },
     [stopMediaTracks, stopMeterAndTimer]
   );
@@ -430,7 +478,7 @@ export function useLiveDictation({
                       ? err.message
                       : 'Voice transcription is unavailable in this browser.'
                   );
-                  teardownAll(true);
+                  await teardownAll(true);
                   setStatusSync('idle');
                   onStoppedRef.current?.();
                 }
@@ -485,16 +533,21 @@ export function useLiveDictation({
   useEffect(() => {
     return () => {
       sessionIdRef.current += 1;
-      teardownAll(true);
+      void teardownAll(true);
     };
   }, [teardownAll]);
 
   const startDictation = useCallback(async () => {
-    if (statusRef.current !== 'idle') return;
+    if (statusRef.current !== 'idle' || stoppingRef.current) return;
     setError(null);
 
-    // Ensure clean slate before starting a new dictation session
-    teardownAll(true);
+    // Wait for any previous SpeechRecognition teardown to finish before starting a new session
+    if (pendingTeardownRef.current) {
+      await pendingTeardownRef.current.catch(() => undefined);
+    }
+    if (statusRef.current !== 'idle' || stoppingRef.current) return;
+
+    await teardownAll(true);
     const mySessionId = ++sessionIdRef.current;
 
     baseTextRef.current = currentTextRef.current;
@@ -516,8 +569,21 @@ export function useLiveDictation({
       return;
     }
 
+    const fallbackToServerOrReset = async (errorMessage: string) => {
+      await teardownAll(true);
+      if (sessionIdRef.current !== mySessionId) return;
+      activeRef.current = true;
+      const ok = await startServerChunkFallback(mySessionId);
+      if (!ok && sessionIdRef.current === mySessionId) {
+        activeRef.current = false;
+        setError(errorMessage);
+        setDurationSec(0);
+        setStatusSync('idle');
+      }
+    };
+
     const startRecognitionInstance = (retryAttempt = 0) => {
-      if (!activeRef.current || sessionIdRef.current !== mySessionId) return;
+      if (!activeRef.current || stoppingRef.current || sessionIdRef.current !== mySessionId) return;
 
       const rec = new SpeechRec();
       rec.continuous = true;
@@ -526,10 +592,18 @@ export function useLiveDictation({
       recStartedRef.current = false;
       recognitionRef.current = rec;
 
+      const clearStartWatchdog = () => {
+        if (startWatchdogTimerRef.current !== null) {
+          window.clearTimeout(startWatchdogTimerRef.current);
+          startWatchdogTimerRef.current = null;
+        }
+      };
+
       rec.onstart = () => {
         if (!activeRef.current || sessionIdRef.current !== mySessionId || recognitionRef.current !== rec) {
           return;
         }
+        clearStartWatchdog();
         recStartedRef.current = true;
         setStatusSync('listening');
       };
@@ -545,6 +619,7 @@ export function useLiveDictation({
         if (!activeRef.current || sessionIdRef.current !== mySessionId || recognitionRef.current !== rec) {
           return;
         }
+        clearStartWatchdog();
         recStartedRef.current = true;
         setStatusSync('listening');
         speechPulseAtRef.current = Date.now();
@@ -570,7 +645,7 @@ export function useLiveDictation({
         }
       };
 
-      rec.onerror = async (ev) => {
+      rec.onerror = (ev) => {
         if (!activeRef.current || sessionIdRef.current !== mySessionId || recognitionRef.current !== rec) {
           return;
         }
@@ -578,68 +653,65 @@ export function useLiveDictation({
         if (code === 'no-speech') {
           return;
         }
+        clearStartWatchdog();
+
         if (code === 'aborted') {
-          // If the previous native SpeechRecognition instance was still tearing down, retry cleanly
-          if (!recStartedRef.current && retryAttempt < 3) {
-            recognitionRef.current = null;
-            rec.onend = null;
-            if (retryTimerRef.current !== null) {
-              window.clearTimeout(retryTimerRef.current);
-            }
+          detachRecognitionHandlers(rec);
+          recognitionRef.current = null;
+          recStartedRef.current = false;
+          if (retryAttempt < 2) {
+            if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
             retryTimerRef.current = window.setTimeout(() => {
               retryTimerRef.current = null;
               startRecognitionInstance(retryAttempt + 1);
             }, 220);
-          }
-          return;
-        }
-        if (code === 'service-not-allowed' || code === 'network') {
-          teardownAll(true);
-          if (sessionIdRef.current !== mySessionId) return;
-          activeRef.current = true;
-          const ok = await startServerChunkFallback(mySessionId);
-          if (!ok && sessionIdRef.current === mySessionId) {
-            activeRef.current = false;
-            setError(
-              code === 'network'
-                ? 'Speech recognition network error. Please try again.'
-                : 'Browser speech dictation is disabled. Allow microphone access or try another browser.'
-            );
-            setStatusSync('idle');
-          }
-          return;
-        }
-        if (code === 'not-allowed') {
-          teardownAll(true);
-          setError('Microphone permission was denied. Allow mic access in your browser settings.');
-          setStatusSync('idle');
-          return;
-        }
-        if (code === 'audio-capture') {
-          if (!recStartedRef.current && retryAttempt < 2) {
-            recognitionRef.current = null;
-            rec.onend = null;
-            if (retryTimerRef.current !== null) {
-              window.clearTimeout(retryTimerRef.current);
-            }
-            retryTimerRef.current = window.setTimeout(() => {
-              retryTimerRef.current = null;
-              startRecognitionInstance(retryAttempt + 1);
-            }, 240);
             return;
           }
-          teardownAll(true);
-          setError('No microphone input was detected. Check your microphone connection.');
-          setStatusSync('idle');
+          void fallbackToServerOrReset('Speech recognition was interrupted. Please try again.');
           return;
         }
+
+        if (code === 'not-allowed') {
+          void teardownAll(true).then(() => {
+            if (sessionIdRef.current === mySessionId) {
+              setError('Microphone permission was denied. Allow mic access in your browser settings.');
+              setDurationSec(0);
+              setStatusSync('idle');
+            }
+          });
+          return;
+        }
+
+        if (code === 'audio-capture' && !recStartedRef.current && retryAttempt < 2) {
+          detachRecognitionHandlers(rec);
+          recognitionRef.current = null;
+          if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = window.setTimeout(() => {
+            retryTimerRef.current = null;
+            startRecognitionInstance(retryAttempt + 1);
+          }, 240);
+          return;
+        }
+
+        const msg =
+          code === 'network'
+            ? 'Speech recognition network error. Please try again.'
+            : code === 'audio-capture'
+              ? 'No microphone input was detected. Check your microphone connection.'
+              : 'Browser speech dictation is unavailable right now.';
+        void fallbackToServerOrReset(msg);
       };
 
       rec.onend = () => {
         if (!activeRef.current || sessionIdRef.current !== mySessionId || recognitionRef.current !== rec) {
           return;
         }
-        // Commit anything heard in this session before transparently restarting continuous listening
+        clearStartWatchdog();
+        detachRecognitionHandlers(rec);
+        recognitionRef.current = null;
+        recStartedRef.current = false;
+
+        // Commit anything heard in this continuous window before transparently resuming
         committedFinalRef.current = joinSpoken(
           committedFinalRef.current,
           sessionFinalRef.current,
@@ -647,6 +719,7 @@ export function useLiveDictation({
         );
         sessionFinalRef.current = '';
         sessionInterimRef.current = '';
+
         if (retryTimerRef.current !== null) {
           window.clearTimeout(retryTimerRef.current);
         }
@@ -658,49 +731,41 @@ export function useLiveDictation({
 
       try {
         rec.start();
-        if (startFallbackTimerRef.current !== null) {
-          window.clearTimeout(startFallbackTimerRef.current);
-        }
-        startFallbackTimerRef.current = window.setTimeout(() => {
-          startFallbackTimerRef.current = null;
-          if (activeRef.current && sessionIdRef.current === mySessionId && statusRef.current === 'starting') {
-            setStatusSync('listening');
+        clearStartWatchdog();
+        startWatchdogTimerRef.current = window.setTimeout(() => {
+          startWatchdogTimerRef.current = null;
+          if (
+            activeRef.current &&
+            sessionIdRef.current === mySessionId &&
+            recognitionRef.current === rec &&
+            !recStartedRef.current
+          ) {
+            void fallbackToServerOrReset('Could not start microphone dictation. Please try again.');
           }
-        }, 320);
+        }, 2500);
       } catch (err) {
+        clearStartWatchdog();
+        detachRecognitionHandlers(rec);
         recognitionRef.current = null;
-        if (retryAttempt < 3 && activeRef.current && sessionIdRef.current === mySessionId) {
-          if (retryTimerRef.current !== null) {
-            window.clearTimeout(retryTimerRef.current);
-          }
+        if (retryAttempt < 2 && activeRef.current && sessionIdRef.current === mySessionId) {
+          if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
           retryTimerRef.current = window.setTimeout(() => {
             retryTimerRef.current = null;
             startRecognitionInstance(retryAttempt + 1);
           }, 220);
           return;
         }
-        teardownAll(true);
-        const msg = err instanceof Error && err.name === 'NotAllowedError'
-          ? 'Microphone permission was denied. Allow mic access in your browser settings.'
-          : 'Could not start speech recognition. Please try again.';
-        setError(msg);
-        setStatusSync('idle');
+        const msg =
+          err instanceof Error && err.name === 'NotAllowedError'
+            ? 'Microphone permission was denied. Allow mic access in your browser settings.'
+            : 'Could not start speech recognition. Please try again.';
+        void fallbackToServerOrReset(msg);
       }
     };
 
     startTimer();
     startActivityMeter();
-
-    // Give the browser's speech engine a brief cooldown if the user taps Mic immediately after Stop
-    const sinceTeardown = Date.now() - lastTeardownAtRef.current;
-    if (sinceTeardown < 200) {
-      retryTimerRef.current = window.setTimeout(() => {
-        retryTimerRef.current = null;
-        startRecognitionInstance(0);
-      }, 200 - sinceTeardown);
-    } else {
-      startRecognitionInstance(0);
-    }
+    startRecognitionInstance(0);
   }, [
     emitTranscript,
     setStatusSync,
@@ -713,81 +778,122 @@ export function useLiveDictation({
   // Stop recording and KEEP all typed & transcribed text inside the input box, then focus input
   const stopDictation = useCallback(async (): Promise<string> => {
     if (statusRef.current === 'idle') return currentTextRef.current;
+    if (stoppingRef.current) {
+      if (pendingTeardownRef.current) {
+        await pendingTeardownRef.current.catch(() => undefined);
+      }
+      return currentTextRef.current;
+    }
+
+    stoppingRef.current = true;
     activeRef.current = false;
 
-    const mr = mediaRecorderRef.current;
-    if (mr && mr.state === 'recording') {
-      const stopSessionId = sessionIdRef.current;
-      setStatusSync('finalizing');
-      stopMeterAndTimer();
-      await new Promise<void>((resolve) => {
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          resolve();
-        };
-        const guardTimer = window.setTimeout(finish, 2400);
-        const origOnStop = mr.onstop;
-        mr.onstop = async (ev) => {
-          try {
-            if (typeof origOnStop === 'function') {
-              await origOnStop.call(mr, ev);
+    try {
+      const mr = mediaRecorderRef.current;
+      if (mr && mr.state === 'recording') {
+        const stopSessionId = sessionIdRef.current;
+        setStatusSync('finalizing');
+        stopMeterAndTimer();
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            resolve();
+          };
+          const guardTimer = window.setTimeout(finish, 4000);
+          const origOnStop = mr.onstop;
+          mr.onstop = async (ev) => {
+            try {
+              if (typeof origOnStop === 'function') {
+                await origOnStop.call(mr, ev);
+              }
+            } finally {
+              window.clearTimeout(guardTimer);
+              finish();
             }
-          } finally {
+          };
+          try {
+            mr.stop();
+          } catch {
             window.clearTimeout(guardTimer);
             finish();
           }
-        };
-        try {
-          mr.stop();
-        } catch {
-          window.clearTimeout(guardTimer);
-          finish();
+        });
+        if (sessionIdRef.current === stopSessionId) {
+          sessionIdRef.current += 1;
         }
-      });
-      if (sessionIdRef.current === stopSessionId) {
-        sessionIdRef.current += 1;
+        mediaRecorderRef.current = null;
+        fallbackBusyRef.current = false;
+        stopMediaTracks();
+        const preserved = currentTextRef.current;
+        committedFinalRef.current = '';
+        sessionFinalRef.current = '';
+        sessionInterimRef.current = '';
+        baseTextRef.current = preserved;
+        setDurationSec(0);
+        setStatusSync('idle');
+        onStoppedRef.current?.();
+        return preserved;
       }
-      mediaRecorderRef.current = null;
-      fallbackBusyRef.current = false;
-      stopMediaTracks();
-      const preserved = currentTextRef.current;
+
+      // Gracefully stop Web Speech API while letting any final buffered result flush briefly (up to 180ms)
+      const rec = recognitionRef.current;
+      if (rec && recStartedRef.current) {
+        setStatusSync('finalizing');
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            resolve();
+          };
+          const timer = window.setTimeout(finish, 180);
+          const origEnd = rec.onend;
+          rec.onend = () => {
+            window.clearTimeout(timer);
+            finish();
+            void origEnd;
+          };
+          rec.onerror = () => {
+            window.clearTimeout(timer);
+            finish();
+          };
+          try {
+            rec.stop();
+          } catch {
+            window.clearTimeout(timer);
+            finish();
+          }
+        });
+      }
+
+      sessionIdRef.current += 1;
+
+      const finalMerged = joinSpoken(
+        committedFinalRef.current,
+        sessionFinalRef.current,
+        sessionInterimRef.current
+      );
+      let finalText = currentTextRef.current;
+      if (finalMerged) {
+        finalText = mergeBaseAndTranscript(baseTextRef.current, finalMerged);
+        emitTranscript(finalText);
+      }
+
       committedFinalRef.current = '';
       sessionFinalRef.current = '';
       sessionInterimRef.current = '';
-      baseTextRef.current = preserved;
+      baseTextRef.current = finalText;
+
+      await teardownAll(false);
       setDurationSec(0);
       setStatusSync('idle');
       onStoppedRef.current?.();
-      return preserved;
+      return finalText;
+    } finally {
+      stoppingRef.current = false;
     }
-
-    sessionIdRef.current += 1;
-
-    // Finalize Web Speech API transcript cleanly without wiping existing or manually edited text
-    const finalMerged = joinSpoken(
-      committedFinalRef.current,
-      sessionFinalRef.current,
-      sessionInterimRef.current
-    );
-    let finalText = currentTextRef.current;
-    if (finalMerged) {
-      finalText = mergeBaseAndTranscript(baseTextRef.current, finalMerged);
-      emitTranscript(finalText);
-    }
-
-    committedFinalRef.current = '';
-    sessionFinalRef.current = '';
-    sessionInterimRef.current = '';
-    baseTextRef.current = finalText;
-
-    // Gracefully stop SpeechRecognition while keeping text intact and releasing mic cleanly for next recording
-    teardownAll(false);
-    setDurationSec(0);
-    setStatusSync('idle');
-    onStoppedRef.current?.();
-    return finalText;
   }, [emitTranscript, setStatusSync, stopMediaTracks, stopMeterAndTimer, teardownAll]);
 
   // Cancel dictation and discard newly transcribed text (restoring pre-dictation text)
@@ -795,7 +901,7 @@ export function useLiveDictation({
     if (statusRef.current === 'idle') return;
     sessionIdRef.current += 1;
     const baseToRestore = baseTextRef.current;
-    teardownAll(true);
+    void teardownAll(true);
     committedFinalRef.current = '';
     sessionFinalRef.current = '';
     sessionInterimRef.current = '';

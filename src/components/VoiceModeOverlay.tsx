@@ -52,8 +52,10 @@ interface VoiceModeOverlayProps {
   }) => void;
 }
 
-const SPEECH_RMS_THRESHOLD = 0.014;
-const BARGE_IN_RMS_THRESHOLD = 0.048;
+const SPEECH_RMS_THRESHOLD = 0.0075;
+const MIN_SPEECH_MS = 140;
+const MIN_PEAK_RMS = 0.011;
+const BARGE_IN_RMS_THRESHOLD = 0.055;
 
 interface VoiceSpeechRecInstance {
   continuous: boolean;
@@ -179,6 +181,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   const micStreamRef = useRef<MediaStream | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const inputSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const nextPlayTimeRef = useRef<number>(0);
@@ -457,17 +460,31 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
     inputSourceRef.current = null;
 
     try {
-      processorRef.current?.disconnect();
+      if (processorRef.current) {
+        processorRef.current.onaudioprocess = null;
+        processorRef.current.disconnect();
+      }
     } catch {
       // Ignore
     }
     processorRef.current = null;
 
+    try {
+      silentGainRef.current?.disconnect();
+    } catch {
+      // Ignore
+    }
+    silentGainRef.current = null;
+
     if (micStreamRef.current) {
-      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
       micStreamRef.current = null;
     }
     if (inputCtxRef.current) {
+      inputCtxRef.current.onstatechange = null;
       if (inputCtxRef.current === getVoiceInputContext()) {
         void suspendVoiceInputContext();
       } else {
@@ -484,6 +501,9 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
   useEffect(() => {
     if (!open) {
       cleanupSession();
+      setMuted(false);
+      mutedRef.current = false;
+      setAccountOpen(false);
       setUserTranscript('');
       setAssistantTranscript('');
       setStatusError(null);
@@ -498,8 +518,11 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
     let cancelled = false;
     let attemptCount = 0;
     let isConnectingSocket = false;
-    const MAX_WS_AUTO_RETRIES = 3;
+    const MAX_WS_AUTO_RETRIES = 1;
 
+    setMuted(false);
+    mutedRef.current = false;
+    serverTtsUnavailableRef.current = !voiceServerAvailableRef.current;
     setOrbStateSync('connecting');
     setStatusError(null);
     setAudioNeedsUnlock(false);
@@ -1124,13 +1147,8 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           const code = ev?.error || '';
           if (code === 'no-speech' || code === 'aborted') return;
           if (code === 'not-allowed' || code === 'service-not-allowed') {
-            if (!hasStartedAtLeastOnce) {
-              recognitionRef.current = null;
-              setMicNeedsUnlock(true);
-              setOrbStateSync('listening');
-              return;
-            }
             fatalRecError = true;
+            recognitionRef.current = null;
             setStatusError('Microphone or voice recognition permission is blocked in this browser.');
             setOrbStateSync('error');
           } else if (code === 'audio-capture') {
@@ -1256,16 +1274,13 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           if (transRes.status === 503) {
             serverTtsUnavailableRef.current = true;
           }
-          isTurnBusyRef.current = false;
-          const startedRec = activateBrowserSpeechRecBackup();
-          if (startedRec) {
-            return;
-          }
-          throw new Error('Could not process speech right now. Tap Retry to try again.');
+          const payload = (await transRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(payload.error || 'Could not process speech right now. Tap Retry to try again.');
         }
 
         if (!transRes.ok) {
-          throw new Error('Could not understand speech right now. Please try speaking again.');
+          const payload = (await transRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(payload.error || 'Could not understand speech right now. Please try speaking again.');
         }
 
         const transData = (await transRes.json()) as { text?: string };
@@ -1282,9 +1297,6 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         await runSpokenChatTurn(spokenPrompt, abort);
       } catch (err) {
         if (!abort.signal.aborted && !cancelled) {
-          if (activateBrowserSpeechRecBackup()) {
-            return;
-          }
           setStatusError(
             err instanceof Error ? err.message : 'Voice response failed. Tap Retry to continue.'
           );
@@ -1311,20 +1323,24 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       setReconnectAttempt(0);
       setStatusError(null);
 
-      if (!voiceServerAvailableRef.current) {
-        const started = activateBrowserSpeechRecBackup();
-        if (!started) {
-          setStatusError('Live voice input requires browser speech recognition (Chrome or Safari) or server voice configuration.');
-          setOrbStateSync('error');
-        }
+      // Keep real getUserMedia + AudioContext WAV recording active in all environments
+      if (micStreamRef.current && inputCtxRef.current) {
+        setOrbStateSync('listening');
         return;
       }
 
-      setOrbStateSync('listening');
+      if (!activateBrowserSpeechRecBackup()) {
+        setStatusError('Microphone access is unavailable in this browser.');
+        setOrbStateSync('error');
+      }
     };
 
     const connectWebSocket = async () => {
       if (cancelled || turnModeRef.current || isConnectingSocket) return;
+      if (!voiceLiveWebSocketRef.current) {
+        activateTurnBasedVoiceMode();
+        return;
+      }
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setOrbStateSync('connecting');
         setStatusError('Waiting for internet connection to resume live voice…');
@@ -1513,12 +1529,12 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
               if (
                 msg.code === 'UNAUTHORIZED' ||
                 msg.code === 'NO_LIVE_PROVIDER' ||
-                msg.code === 'LIVE_CONNECT_FAILED'
+                msg.code === 'LIVE_CONNECT_FAILED' ||
+                msg.code === 'LIVE_SESSION_ERROR'
               ) {
                 switchedToFallback = true;
                 activateTurnBasedVoiceMode();
               } else {
-                // Mid-session LIVE_SESSION_ERROR: never stay stuck in processing
                 if (processingTimeoutRef.current !== null) {
                   window.clearTimeout(processingTimeoutRef.current);
                   processingTimeoutRef.current = null;
@@ -1545,7 +1561,14 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           if (cancelled || turnModeRef.current || switchedToFallback) return;
           if (ev.code === 1000) return;
 
-          if (ev.code === 4001 || ev.code === 4003 || ev.code === 1011 || (!opened && ev.code === 1006)) {
+          if (
+            !opened ||
+            ev.code === 4000 ||
+            ev.code === 4001 ||
+            ev.code === 4003 ||
+            ev.code === 1011 ||
+            ev.code === 1006
+          ) {
             switchedToFallback = true;
             activateTurnBasedVoiceMode();
             return;
@@ -1571,12 +1594,6 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
       setReconnectAttempt(0);
       setStatusError(null);
       setMicNeedsUnlock(false);
-      if (!voiceLiveWebSocketRef.current) {
-        if (!voiceServerAvailableRef.current) {
-          activateTurnBasedVoiceMode();
-          return;
-        }
-      }
       if (micStreamRef.current && inputCtxRef.current) {
         if (voiceLiveWebSocketRef.current) {
           void connectWebSocket();
@@ -1621,27 +1638,12 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
 
     async function startLive() {
       try {
-        // Fast path when server voice/Gemini STT is unconfigured and browser SpeechRecognition is available
-        if (!voiceLiveWebSocketRef.current && !voiceServerAvailableRef.current) {
-          const w = window as unknown as {
-            SpeechRecognition?: unknown;
-            webkitSpeechRecognition?: unknown;
-          };
-          if (w.SpeechRecognition || w.webkitSpeechRecognition) {
-            activateTurnBasedVoiceMode();
-            return;
-          }
-          throw new Error(
-            'Live voice input requires browser speech recognition (Chrome or Safari) or server voice configuration.'
-          );
-        }
-
         if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error('Microphone access is not supported in this browser context.');
+          throw new Error('Voice chat requires a secure HTTPS browser with microphone support.');
         }
 
         // Adopt pre-unlocked input context BEFORE async getUserMedia so iOS Safari keeps audio active
-        const preInputCtx = getVoiceInputContext() || createSafeAudioContext(16000);
+        const preInputCtx = getVoiceInputContext() || createSafeAudioContext();
         if (preInputCtx) {
           inputCtxRef.current = preInputCtx;
           if (preInputCtx.state === 'suspended') {
@@ -1661,7 +1663,9 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         } catch (constraintErr) {
           if (
             constraintErr instanceof DOMException &&
-            (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'NotFoundError')
+            (constraintErr.name === 'OverconstrainedError' ||
+              constraintErr.name === 'NotFoundError' ||
+              constraintErr.name === 'TypeError')
           ) {
             stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           } else {
@@ -1675,12 +1679,46 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         }
         micStreamRef.current = stream;
 
-        const inputCtx = inputCtxRef.current || getVoiceInputContext() || createSafeAudioContext(16000);
+        const audioTrack = stream.getAudioTracks()[0];
+        if (audioTrack) {
+          audioTrack.onended = () => {
+            if (cancelled) return;
+            setStatusError('Microphone was disconnected. Tap Try again to reconnect.');
+            setOrbStateSync('error');
+          };
+        }
+
+        let inputCtx = inputCtxRef.current || getVoiceInputContext() || createSafeAudioContext();
         if (!inputCtx) {
           throw new Error('Web Audio input is unavailable in this browser.');
         }
+
+        let source: MediaStreamAudioSourceNode;
+        try {
+          source = inputCtx.createMediaStreamSource(stream);
+        } catch {
+          // Handle hardware sample-rate mismatch cleanly by creating a fresh native-rate context
+          if (inputCtx !== getVoiceInputContext()) {
+            await inputCtx.close().catch(() => undefined);
+          }
+          const freshCtx = createSafeAudioContext();
+          if (!freshCtx) {
+            throw new Error('Could not initialize microphone audio input.');
+          }
+          inputCtx = freshCtx;
+          source = inputCtx.createMediaStreamSource(stream);
+        }
+
         await inputCtx.resume().catch(() => undefined);
         inputCtxRef.current = inputCtx;
+        inputCtx.onstatechange = () => {
+          if (cancelled) return;
+          if (inputCtx.state === 'running') {
+            setMicNeedsUnlock(false);
+          } else if (inputCtx.state === 'suspended' && !mutedRef.current) {
+            setMicNeedsUnlock(true);
+          }
+        };
         if (inputCtx.state !== 'running') {
           setMicNeedsUnlock(true);
         }
@@ -1695,15 +1733,20 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
           }
         }
 
-        const inputSampleRate = inputCtx.sampleRate || 16000;
-        const source = inputCtx.createMediaStreamSource(stream);
+        const inputSampleRate = inputCtx.sampleRate || 48000;
         inputSourceRef.current = source;
-        const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+        let processor: ScriptProcessorNode;
+        try {
+          processor = inputCtx.createScriptProcessor(2048, 1, 1);
+        } catch {
+          processor = inputCtx.createScriptProcessor(4096, 1, 1);
+        }
         processorRef.current = processor;
 
-        // Keep muted gain node to prevent mic feedback into speakers
+        // Retain GainNode in a ref so browsers never garbage-collect the active audio graph
         const silentGain = inputCtx.createGain();
         silentGain.gain.value = 0;
+        silentGainRef.current = silentGain;
         source.connect(processor);
         processor.connect(silentGain);
         silentGain.connect(inputCtx.destination);
@@ -1854,13 +1897,13 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
             turnTotalMs += chunkMs;
             turnSilenceMs += chunkMs;
 
-            if (turnSilenceMs >= 800 || turnTotalMs >= 28_000) {
+            if (turnSilenceMs >= 750 || turnTotalMs >= 28_000) {
               const captured = utteranceChunks;
               const speechDuration = turnSpeechMs;
               const peak = turnMaxRms;
               resetTurnCapture();
 
-              if (speechDuration >= 260 && peak >= 0.018) {
+              if (speechDuration >= MIN_SPEECH_MS && peak >= MIN_PEAK_RMS) {
                 void processAudioTurnFromWav(captured);
               }
             }
@@ -1874,7 +1917,14 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         }
       } catch (err) {
         if (!cancelled) {
-          const msg = err instanceof Error ? err.message : 'Microphone permission denied or unavailable.';
+          const domName = err instanceof DOMException ? err.name : err instanceof Error ? err.name : '';
+          let msg =
+            err instanceof Error ? err.message : 'Microphone permission denied or unavailable.';
+          if (domName === 'NotAllowedError' || domName === 'PermissionDeniedError') {
+            msg = 'Allow microphone access in your browser or device settings, then tap Try again.';
+          } else if (domName === 'NotFoundError' || domName === 'DevicesNotFoundError') {
+            msg = 'No microphone was found on this device. Connect a microphone and tap Try again.';
+          }
           setStatusError(msg);
           setOrbStateSync('error');
         }
@@ -2215,11 +2265,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
                   : 'Voice unavailable'
               }
               message={statusError}
-              actionLabel={
-                (orbState === 'idle' || orbState === 'error') && manualRetryRef.current
-                  ? 'Try again'
-                  : undefined
-              }
+              actionLabel={orbState === 'idle' || orbState === 'error' ? 'Try again' : undefined}
               onAction={() => manualRetryRef.current?.()}
               isLight={false}
             />

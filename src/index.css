@@ -266,6 +266,20 @@
   padding-bottom: 1rem;
 }
 
+@media (min-width: 1024px) {
+  .nova-composer-shell {
+    padding-bottom: 26px;
+  }
+
+  .nova-bottom-fade-shell {
+    height: 104px;
+  }
+
+  .nova-home-empty-shell {
+    padding-bottom: 1.5rem;
+  }
+}
+
 .nova-pwa .nova-composer-shell {
   padding-bottom: max(4px, calc(env(safe-area-inset-bottom) - 28px));
 }
@@ -290,6 +304,29 @@
   .nova-home-empty-shell {
     padding-bottom: 0.25rem;
   }
+}
+
+/* Subtle checkerboard backing for transparent images in chat & composer previews */
+.nova-checkerboard {
+  background-color: #f1f5f9;
+  background-image:
+    linear-gradient(45deg, rgba(15, 23, 42, 0.05) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(15, 23, 42, 0.05) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.05) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.05) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.dark .nova-checkerboard {
+  background-color: #13161f;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.045) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.045) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
 /* Subtle grain overlay to soften atmospheric gradients */

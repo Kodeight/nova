@@ -8,7 +8,13 @@ import {
   type MessageRecord,
   type ProjectRecord,
 } from './db.ts';
+import {
+  buildAttachmentPartsForPrompt,
+  loadUserImageInlinePart,
+  parseImageDataUrl,
+} from './files.ts';
 import { getGeminiClient } from './gemini.ts';
+import type { ReferenceImageInput } from './images.ts';
 import { generateQuickText, type ChatTurnInput } from './providers.ts';
 
 function cosineSimilarity(a: number[], b: number[]): number {
@@ -184,11 +190,22 @@ export async function summarizeOlderMessagesIfNeeded(
 
   if (older.length >= 4) {
     const transcript = older
-      .map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 1200)}`)
+      .map((m) => {
+        const parts: string[] = [`${m.role.toUpperCase()}: ${m.content.slice(0, 1200)}`];
+        if (m.attachments?.length) {
+          parts.push(`[Attachments: ${m.attachments.map((a) => a.originalName).join(', ')}]`);
+        }
+        if (m.generatedImages?.length) {
+          parts.push(
+            `[Generated Images: ${m.generatedImages.map((g) => `"${g.prompt}"`).join('; ')}]`
+          );
+        }
+        return parts.join(' ');
+      })
       .join('\n\n');
 
     const updatedSummary = await generateQuickText(
-      'Summarize the earlier conversation concisely, preserving key facts, decisions, code architecture, file details, and unresolved goals. Maximum 280 words.',
+      'Summarize the earlier conversation concisely, preserving key facts, decisions, code architecture, uploaded file details, generated image subjects/prompts, and unresolved goals. Maximum 280 words.',
       `Previous summary:\n${conversation.summary || '(none)'}\n\nEarlier messages to fold in:\n${transcript.slice(0, 14_000)}`
     );
 
@@ -223,6 +240,7 @@ export function buildNovaSystemInstruction(options: {
     `- Never mention internal routing engines, fallback switching, API quotas, or rate limits in responses.`,
     `- Prioritize correctness and practical usefulness. Never fabricate facts, sources, URLs, or file contents.`,
     `- When analyzing uploaded files, images, videos, or archives, rely strictly on the extracted contents, keyframes, transcripts, and metadata provided.`,
+    `- Keep full continuity across the conversation: remember earlier messages, uploaded files, photos, audio, and generated images from this chat, and answer follow-up questions or edits seamlessly.`,
   ];
 
   if (options.userName?.trim()) {
@@ -299,3 +317,205 @@ export function buildTurnsWithTokenBudget(
 
   return turns;
 }
+
+export interface ContextMessageInput {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  attachmentIds?: string[];
+  generatedImages?: Array<{
+    id?: string;
+    prompt?: string;
+    dataUrl?: string;
+  }>;
+}
+
+export interface EnrichedChatContextResult {
+  turns: ChatTurnInput[];
+  hasCurrentVision: boolean;
+  hasRecentVision: boolean;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  hasExtractedFallbackText: boolean;
+  recentImagesForEdit: ReferenceImageInput[];
+}
+
+export function buildEnrichedChatTurns(
+  userId: string,
+  contextMessages: ContextMessageInput[],
+  maxCharsBudget = 64_000
+): EnrichedChatContextResult {
+  const nonSystem = contextMessages.filter((m) => m.role !== 'system');
+  const selectedReversed: Array<{
+    role: 'user' | 'assistant';
+    text: string;
+    inlineParts: Array<{ mimeType: string; base64Data: string; filename?: string }>;
+  }> = [];
+
+  let runningChars = 0;
+  let inlineImagesRemaining = 6;
+  let hasCurrentVision = false;
+  let hasRecentVision = false;
+  let hasVideo = false;
+  let hasAudio = false;
+  let hasExtractedFallbackText = false;
+  const recentImagesForEdit: ReferenceImageInput[] = [];
+  let latestAssistantImageToMirror: {
+    mimeType: string;
+    base64Data: string;
+    prompt?: string;
+  } | null = null;
+
+  for (let i = nonSystem.length - 1; i >= 0; i--) {
+    const m = nonSystem[i];
+    const isLatestTurn = i === nonSystem.length - 1;
+    const maxTextPerFile = isLatestTurn ? 42_000 : 12_000;
+    const attIds = Array.isArray(m.attachmentIds) ? m.attachmentIds : [];
+
+    let turnText = m.content || '';
+    const turnInlineParts: Array<{ mimeType: string; base64Data: string; filename?: string }> = [];
+
+    if (attIds.length > 0) {
+      const attBundle = buildAttachmentPartsForPrompt(userId, attIds, {
+        includeBinaryMedia: inlineImagesRemaining > 0 || isLatestTurn,
+        maxTextCharsPerFile: maxTextPerFile,
+        maxInlineImages: isLatestTurn ? 6 : Math.max(1, inlineImagesRemaining),
+      });
+
+      if (isLatestTurn && turnText === 'Voice message' && attBundle.hasAudio) {
+        turnText =
+          'Please listen to the user’s attached voice message and respond directly and naturally.';
+      }
+      if (attBundle.contextText) {
+        hasExtractedFallbackText = true;
+        turnText = `${turnText}\n\n---\n${isLatestTurn ? 'Attached Context' : 'Earlier Attached Context'}:\n${attBundle.contextText}`;
+      }
+      if (attBundle.inlineParts.length > 0) {
+        for (const p of attBundle.inlineParts) {
+          if (p.mimeType.startsWith('image/')) {
+            if (inlineImagesRemaining <= 0 && !isLatestTurn) continue;
+            inlineImagesRemaining = Math.max(0, inlineImagesRemaining - 1);
+            if (recentImagesForEdit.length < 3) {
+              recentImagesForEdit.push({
+                mimeType: p.mimeType,
+                base64Data: p.base64Data,
+              });
+            }
+          }
+          turnInlineParts.push(p);
+        }
+      }
+      if (attBundle.hasVision) {
+        if (isLatestTurn) hasCurrentVision = true;
+        else hasRecentVision = true;
+      }
+      if (isLatestTurn && attBundle.hasVideo) hasVideo = true;
+      if (isLatestTurn && attBundle.hasAudio) hasAudio = true;
+    }
+
+    const genImgs = Array.isArray(m.generatedImages) ? m.generatedImages : [];
+    if (genImgs.length > 0) {
+      const promptLines = genImgs
+        .map((g, idx) =>
+          g.prompt ? `[Generated Image ${idx + 1}: "${g.prompt}"]` : `[Generated Image ${idx + 1}]`
+        )
+        .join('\n');
+      turnText = turnText ? `${turnText}\n\n${promptLines}` : promptLines;
+
+      for (const g of genImgs) {
+        let imgPart: { mimeType: string; base64Data: string; filename?: string } | null = null;
+        if (g.id) {
+          imgPart = loadUserImageInlinePart(userId, g.id);
+        }
+        if (!imgPart && g.dataUrl) {
+          const parsed = parseImageDataUrl(g.dataUrl);
+          if (parsed) {
+            imgPart = { ...parsed, filename: `generated-${g.id || 'image'}.jpg` };
+          }
+        }
+        if (imgPart) {
+          hasRecentVision = true;
+          if (recentImagesForEdit.length < 3) {
+            recentImagesForEdit.push({
+              mimeType: imgPart.mimeType,
+              base64Data: imgPart.base64Data,
+              prompt: g.prompt,
+            });
+          }
+          if (inlineImagesRemaining > 0) {
+            inlineImagesRemaining--;
+            turnInlineParts.push(imgPart);
+            if (!latestAssistantImageToMirror && m.role === 'assistant') {
+              latestAssistantImageToMirror = {
+                mimeType: imgPart.mimeType,
+                base64Data: imgPart.base64Data,
+                prompt: g.prompt,
+              };
+            }
+          }
+        } else if (g.prompt && recentImagesForEdit.length < 3) {
+          recentImagesForEdit.push({
+            mimeType: 'image/jpeg',
+            base64Data: '',
+            prompt: g.prompt,
+          });
+        }
+      }
+    }
+
+    if (runningChars + turnText.length > maxCharsBudget && selectedReversed.length >= 2) {
+      // If budget is full, keep a compact summary line for earlier turns with attachments/images
+      if (attIds.length > 0 || genImgs.length > 0) {
+        const compact = `${m.content.slice(0, 300)} ${attIds.length > 0 ? `[Included ${attIds.length} attachment(s)]` : ''} ${genImgs.length > 0 ? `[Generated ${genImgs.length} image(s)]` : ''}`.trim();
+        selectedReversed.push({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          text: compact,
+          inlineParts: turnInlineParts,
+        });
+      }
+      break;
+    }
+
+    runningChars += turnText.length;
+    selectedReversed.push({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      text: turnText,
+      inlineParts: turnInlineParts,
+    });
+  }
+
+  const turns: ChatTurnInput[] = selectedReversed.reverse().map((item) => ({
+    role: item.role,
+    text: item.text,
+    inlineParts: item.inlineParts.length > 0 ? item.inlineParts : undefined,
+  }));
+
+  // Ensure OpenAI-compatible vision providers (which skip image_url on assistant turns)
+  // can still inspect the most recent generated image when the user follows up without uploading one.
+  if (
+    latestAssistantImageToMirror &&
+    turns.length > 0 &&
+    turns[turns.length - 1].role === 'user' &&
+    !(turns[turns.length - 1].inlineParts?.some((p) => p.mimeType.startsWith('image/')))
+  ) {
+    const lastTurn = turns[turns.length - 1];
+    lastTurn.inlineParts = [
+      ...(lastTurn.inlineParts ?? []),
+      {
+        mimeType: latestAssistantImageToMirror.mimeType,
+        base64Data: latestAssistantImageToMirror.base64Data,
+        filename: 'previous-generated-image.jpg',
+      },
+    ];
+  }
+
+  return {
+    turns,
+    hasCurrentVision,
+    hasRecentVision,
+    hasVideo,
+    hasAudio,
+    hasExtractedFallbackText,
+    recentImagesForEdit,
+  };
+}
+

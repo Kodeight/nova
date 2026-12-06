@@ -517,9 +517,16 @@ export async function processUploadedFile(
   });
 }
 
+export interface PromptAttachmentOptions {
+  includeBinaryMedia?: boolean;
+  maxTextCharsPerFile?: number;
+  maxInlineImages?: number;
+}
+
 export function buildAttachmentPartsForPrompt(
   userId: string,
-  attachmentIds: string[]
+  attachmentIds: string[],
+  options: PromptAttachmentOptions = {}
 ): {
   inlineParts: Array<{ mimeType: string; base64Data: string; filename?: string }>;
   contextText: string;
@@ -527,6 +534,10 @@ export function buildAttachmentPartsForPrompt(
   hasVideo: boolean;
   hasAudio: boolean;
 } {
+  const includeBinaryMedia = options.includeBinaryMedia !== false;
+  const maxTextCharsPerFile = options.maxTextCharsPerFile ?? 45_000;
+  const maxInlineImages = options.maxInlineImages ?? 8;
+
   const inlineParts: Array<{ mimeType: string; base64Data: string; filename?: string }> = [];
   const textBlocks: string[] = [];
   let hasVision = false;
@@ -541,42 +552,58 @@ export function buildAttachmentPartsForPrompt(
       const imgPath = rec.previewPath || rec.storagePath;
       const resolved = path.resolve(imgPath);
       if (resolved.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(resolved)) {
-        const mime = rec.mimeType === 'image/svg+xml' ? 'image/svg+xml' : rec.previewPath ? 'image/jpeg' : rec.mimeType;
-        if (mime !== 'image/svg+xml' && fs.statSync(resolved).size <= 15 * 1024 * 1024) {
+        const mime =
+          rec.mimeType === 'image/svg+xml'
+            ? 'image/svg+xml'
+            : rec.previewPath
+              ? 'image/jpeg'
+              : rec.mimeType;
+        if (
+          includeBinaryMedia &&
+          inlineParts.length < maxInlineImages &&
+          mime !== 'image/svg+xml' &&
+          fs.statSync(resolved).size <= 15 * 1024 * 1024
+        ) {
           inlineParts.push({
             mimeType: mime,
             base64Data: fs.readFileSync(resolved).toString('base64'),
             filename: rec.originalName,
           });
+        }
+        if (mime !== 'image/svg+xml') {
           hasVision = true;
         }
       }
       if (rec.extractedText) {
-        textBlocks.push(`[Attached Image: ${rec.originalName}]\n${rec.extractedText}`);
+        textBlocks.push(`[Attached Image: ${rec.originalName}]\n${rec.extractedText.slice(0, maxTextCharsPerFile)}`);
       } else {
         textBlocks.push(`[Attached Image: ${rec.originalName} (${rec.mimeType})]`);
       }
     } else if (rec.category === 'video') {
       hasVideo = true;
       hasVision = true;
-      const framePaths = Array.isArray(rec.metadata.framePaths)
-        ? (rec.metadata.framePaths as string[])
-        : [];
-      for (const fp of framePaths.slice(0, 6)) {
-        const resolved = path.resolve(fp);
-        if (resolved.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(resolved)) {
-          inlineParts.push({
-            mimeType: 'image/jpeg',
-            base64Data: fs.readFileSync(resolved).toString('base64'),
-            filename: path.basename(resolved),
-          });
+      if (includeBinaryMedia) {
+        const framePaths = Array.isArray(rec.metadata.framePaths)
+          ? (rec.metadata.framePaths as string[])
+          : [];
+        for (const fp of framePaths.slice(0, 6)) {
+          if (inlineParts.length >= maxInlineImages) break;
+          const resolved = path.resolve(fp);
+          if (resolved.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(resolved)) {
+            inlineParts.push({
+              mimeType: 'image/jpeg',
+              base64Data: fs.readFileSync(resolved).toString('base64'),
+              filename: path.basename(resolved),
+            });
+          }
         }
       }
-      textBlocks.push(`[Attached Video: ${rec.originalName}]\n${rec.extractedText}`);
+      textBlocks.push(`[Attached Video: ${rec.originalName}]\n${rec.extractedText.slice(0, maxTextCharsPerFile)}`);
     } else if (rec.category === 'audio') {
       hasAudio = true;
       const resolved = path.resolve(rec.storagePath);
       if (
+        includeBinaryMedia &&
         resolved.startsWith(UPLOAD_DIR + path.sep) &&
         fs.existsSync(resolved) &&
         rec.sizeBytes <= 12 * 1024 * 1024
@@ -587,10 +614,10 @@ export function buildAttachmentPartsForPrompt(
           filename: rec.originalName,
         });
       }
-      textBlocks.push(`[Attached Audio: ${rec.originalName}]\n${rec.extractedText}`);
+      textBlocks.push(`[Attached Audio: ${rec.originalName}]\n${rec.extractedText.slice(0, maxTextCharsPerFile)}`);
     } else {
       textBlocks.push(
-        `[Attached File: ${rec.originalName} (${rec.category}, ${rec.sizeBytes} bytes)]\n${rec.extractedText.slice(0, 45_000)}`
+        `[Attached File: ${rec.originalName} (${rec.category}, ${rec.sizeBytes} bytes)]\n${rec.extractedText.slice(0, maxTextCharsPerFile)}`
       );
     }
   }
@@ -603,3 +630,43 @@ export function buildAttachmentPartsForPrompt(
     hasAudio,
   };
 }
+
+export function loadUserImageInlinePart(
+  userId: string,
+  imageId: string
+): { mimeType: string; base64Data: string; filename?: string } | null {
+  const rec = getAttachment(imageId, userId);
+  if (!rec || rec.category !== 'image') return null;
+  const imgPath = rec.previewPath || rec.storagePath;
+  const resolved = path.resolve(imgPath);
+  if (!resolved.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
+    return null;
+  }
+  const mime =
+    rec.mimeType === 'image/svg+xml'
+      ? 'image/svg+xml'
+      : rec.previewPath && rec.previewPath !== rec.storagePath
+        ? 'image/jpeg'
+        : rec.mimeType || 'image/jpeg';
+  if (mime === 'image/svg+xml' || fs.statSync(resolved).size > 15 * 1024 * 1024) {
+    return null;
+  }
+  return {
+    mimeType: mime,
+    base64Data: fs.readFileSync(resolved).toString('base64'),
+    filename: rec.originalName,
+  };
+}
+
+export function parseImageDataUrl(
+  dataUrl: string | undefined
+): { mimeType: string; base64Data: string } | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return null;
+  return {
+    mimeType: match[1],
+    base64Data: match[2],
+  };
+}
+

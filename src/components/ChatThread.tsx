@@ -8,6 +8,8 @@ import {
   FileText,
   Film,
   FolderArchive,
+  ImageOff,
+  Loader2,
   Pencil,
   RotateCcw,
   Volume2,
@@ -19,11 +21,12 @@ import { ErrorNotice } from './ErrorNotice';
 import { formatAttachmentBytes, getAttachmentExtensionLabel } from '../lib/attachmentUtils';
 import { apiFetch } from '../lib/authClient';
 import { speakTextWithBrowserTts, unlockVoiceOutputContext } from '../lib/voiceAudio';
-import type { MessageItem } from '../types';
+import type { GeneratedImageRef, MessageItem } from '../types';
 
 interface ChatThreadProps {
   messages: MessageItem[];
   streamingText: string;
+  streamingStatus?: string | null;
   isStreaming: boolean;
   errorBanner: string | null;
   onRetryLast: () => void;
@@ -32,9 +35,121 @@ interface ChatThreadProps {
   isLight?: boolean;
 }
 
+interface ReliableImageProps {
+  src: string;
+  alt: string;
+  isLight: boolean;
+  className?: string;
+  containerClassName?: string;
+  skeletonHeightClass?: string;
+  onOpenLightbox?: (src: string) => void;
+}
+
+const ReliableImage: React.FC<ReliableImageProps> = ({
+  src,
+  alt,
+  isLight,
+  className = 'w-full h-auto max-h-[420px] object-contain mx-auto block',
+  containerClassName = '',
+  skeletonHeightClass = 'min-h-[160px]',
+  onOpenLightbox,
+}) => {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    setLoaded(false);
+    setFailed(false);
+    setRetryTick(0);
+  }, [src]);
+
+  const effectiveSrc =
+    retryTick > 0 && src && !src.startsWith('data:')
+      ? `${src}${src.includes('?') ? '&' : '?'}_r=${retryTick}`
+      : src;
+
+  if (!src || failed) {
+    return (
+      <div
+        className={`nova-checkerboard flex flex-col items-center justify-center gap-2.5 p-5 text-center ${skeletonHeightClass} ${containerClassName}`}
+      >
+        <ImageOff
+          className={`w-5 h-5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}
+          strokeWidth={1.75}
+        />
+        <p className={`text-xs ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
+          Unable to load image preview
+        </p>
+        {src && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setFailed(false);
+              setLoaded(false);
+              setRetryTick((t) => t + 1);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+              isLight
+                ? 'bg-slate-900/10 hover:bg-slate-900/15 text-slate-800'
+                : 'bg-white/10 hover:bg-white/15 text-white'
+            }`}
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Reload</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const imgEl = (
+    <div className={`relative nova-checkerboard overflow-hidden ${!loaded ? skeletonHeightClass : ''} ${containerClassName}`}>
+      {!loaded && (
+        <div
+          aria-hidden="true"
+          className={`absolute inset-0 flex items-center justify-center animate-pulse ${
+            isLight ? 'bg-slate-200/70' : 'bg-white/[0.04]'
+          }`}
+        >
+          <Loader2
+            className={`w-5 h-5 animate-spin ${isLight ? 'text-slate-500' : 'text-slate-400'}`}
+          />
+        </div>
+      )}
+      <img
+        key={`${src}-${retryTick}`}
+        src={effectiveSrc}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={`${className} transition-opacity duration-200 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+      />
+    </div>
+  );
+
+  if (onOpenLightbox) {
+    return (
+      <button
+        type="button"
+        onClick={() => onOpenLightbox(src)}
+        className="block w-full text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500"
+        aria-label={`View ${alt || 'image'} full size`}
+      >
+        {imgEl}
+      </button>
+    );
+  }
+
+  return imgEl;
+};
+
 export const ChatThread: React.FC<ChatThreadProps> = ({
   messages,
   streamingText,
+  streamingStatus = null,
   isStreaming,
   errorBanner,
   onRetryLast,
@@ -52,10 +167,16 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; alt: string } | null>(null);
+  const [lightboxError, setLightboxError] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const browserTtsCancelRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setLightboxError(false);
+  }, [lightboxImage?.url]);
 
   // Scroll-to-start behavior: align viewport with the beginning of a new response,
   // and never hijack user scrolling downward on every streaming token delta.
@@ -100,8 +221,6 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
 
     if (countIncreased && !isStreaming) {
       if (wasStreamingJustDoneRef.current) {
-        // Streaming just finalized into a committed assistant message in place:
-        // preserve the user's current reading position.
         wasStreamingJustDoneRef.current = false;
         return;
       }
@@ -129,6 +248,50 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       setTimeout(() => setCopiedId(null), 1600);
     } catch {
       // Ignore clipboard failure
+    }
+  };
+
+  const handleDownloadImage = async (img: Pick<GeneratedImageRef, 'id' | 'url'>) => {
+    if (!img.url || downloadingId === img.id) return;
+    setDownloadingId(img.id);
+    try {
+      let href = img.url;
+      let objectUrlToRevoke: string | null = null;
+      let ext = 'png';
+
+      if (img.url.startsWith('data:image/')) {
+        const mimeMatch = img.url.match(/^data:image\/([a-zA-Z0-9+.-]+);/);
+        if (mimeMatch?.[1]) {
+          ext = mimeMatch[1] === 'jpeg' ? 'jpg' : mimeMatch[1].replace('+xml', '');
+        }
+      } else {
+        const res = await fetch(img.url, { credentials: 'include' });
+        if (res.ok) {
+          const blob = await res.blob();
+          const mimePart = blob.type.split('/')[1] || 'png';
+          ext = mimePart === 'jpeg' ? 'jpg' : mimePart;
+          objectUrlToRevoke = URL.createObjectURL(blob);
+          href = objectUrlToRevoke;
+        }
+      }
+
+      const link = document.createElement('a');
+      link.href = href;
+      link.download = `nova-${img.id.slice(0, 8)}.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      if (objectUrlToRevoke) {
+        window.setTimeout(() => URL.revokeObjectURL(objectUrlToRevoke!), 5000);
+      }
+    } catch {
+      const fallback = document.createElement('a');
+      fallback.href = img.url;
+      fallback.download = `nova-${img.id.slice(0, 8)}.png`;
+      fallback.click();
+    } finally {
+      setDownloadingId((cur) => (cur === img.id ? null : cur));
     }
   };
 
@@ -194,24 +357,25 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     const extLabel = getAttachmentExtensionLabel(att.originalName, att.mimeType);
 
     if (att.category === 'image') {
+      const previewSrc = att.previewUrl || att.url;
       return (
-        <button
+        <div
           key={att.id}
-          type="button"
-          onClick={() => setLightboxUrl(att.previewUrl || att.url)}
-          className={`block rounded-[12px] overflow-hidden max-w-[240px] border cursor-pointer hover:opacity-95 transition-opacity ${
+          className={`rounded-[12px] overflow-hidden max-w-[260px] border ${
             isLight
-              ? 'bg-slate-100 border-slate-200/90'
-              : 'bg-[#13161F] border-white/[0.08]'
+              ? 'border-slate-200/90'
+              : 'border-white/[0.1]'
           }`}
         >
-          <img
-            src={att.previewUrl || att.url}
+          <ReliableImage
+            src={previewSrc}
             alt={att.originalName}
-            referrerPolicy="no-referrer"
-            className="max-h-52 w-auto object-cover bg-black/30"
+            isLight={isLight}
+            skeletonHeightClass="min-h-[120px] min-w-[140px]"
+            className="max-h-56 w-auto max-w-full object-contain block"
+            onOpenLightbox={(url) => setLightboxImage({ url: att.url || url, alt: att.originalName })}
           />
-        </button>
+        </div>
       );
     }
     if (att.category === 'video') {
@@ -341,6 +505,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
     <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-4 pb-10 space-y-7">
       {messages.map((msg, idx) => {
         const isLastTurnAnchor = idx === lastTurnIdx;
+        const msgAttachments = msg.attachments ?? [];
+        const msgGeneratedImages = msg.generatedImages ?? [];
+        const msgGrounding = msg.grounding ?? [];
 
         if (msg.role === 'user') {
           const isEditing = editingId === msg.id;
@@ -350,9 +517,9 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               ref={isLastTurnAnchor ? lastTurnRef : undefined}
               className="flex flex-col items-end gap-2 group scroll-mt-4"
             >
-              {msg.attachments.length > 0 && (
+              {msgAttachments.length > 0 && (
                 <div className="flex flex-wrap justify-end gap-2">
-                  {msg.attachments.map(renderAttachmentPreview)}
+                  {msgAttachments.map(renderAttachmentPreview)}
                 </div>
               )}
 
@@ -441,44 +608,65 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
               <div className="min-w-0 flex-1 space-y-3">
                 <MarkdownMessage content={msg.content} isLight={isLight} />
 
-                {msg.generatedImages.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    {msg.generatedImages.map((img) => (
+                {msgGeneratedImages.length > 0 && (
+                  <div
+                    className={`grid gap-3 pt-1 ${
+                      msgGeneratedImages.length === 1
+                        ? 'grid-cols-1 max-w-md'
+                        : 'grid-cols-1 sm:grid-cols-2'
+                    }`}
+                  >
+                    {msgGeneratedImages.map((img) => (
                       <div
                         key={img.id}
-                        className={`rounded-2xl overflow-hidden ${
-                          isLight ? 'bg-white border border-slate-200/80' : 'bg-[#13161F]'
+                        className={`rounded-2xl overflow-hidden border ${
+                          isLight
+                            ? 'bg-white border-slate-200/85 shadow-xs'
+                            : 'bg-[#13161F] border-white/[0.08]'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setLightboxUrl(img.url)}
-                          className="block w-full cursor-pointer"
+                        <ReliableImage
+                          src={img.url}
+                          alt={img.prompt || 'Generated image'}
+                          isLight={isLight}
+                          skeletonHeightClass="min-h-[220px]"
+                          className="w-full h-auto max-h-[460px] object-contain mx-auto block"
+                          onOpenLightbox={(url) =>
+                            setLightboxImage({ url, alt: img.prompt || 'Generated image' })
+                          }
+                        />
+                        <div
+                          className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs border-t ${
+                            isLight
+                              ? 'border-slate-200/75 text-slate-600'
+                              : 'border-white/[0.06] text-slate-400'
+                          }`}
                         >
-                          <img
-                            src={img.url}
-                            alt={img.prompt}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-auto object-cover"
-                          />
-                        </button>
-                        <div className="flex items-center justify-between px-3.5 py-2.5 text-xs text-slate-400">
-                          <span className="truncate">Generated image</span>
-                          <a
-                            href={img.url}
-                            download={`nova-${img.id.slice(0, 8)}.jpg`}
-                            className="inline-flex items-center gap-1 text-blue-400 hover:text-blue-300"
+                          <span className="truncate">{img.prompt || 'Generated image'}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadImage(img)}
+                            disabled={downloadingId === img.id}
+                            className={`inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
+                              isLight
+                                ? 'text-blue-600 hover:text-blue-700'
+                                : 'text-blue-400 hover:text-blue-300'
+                            }`}
                           >
-                            <Download className="w-3.5 h-3.5" />
+                            {downloadingId === img.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
                             <span>Save</span>
-                          </a>
+                          </button>
                         </div>
                       </div>
                     ))}
                   </div>
                 )}
 
-                {msg.grounding.length > 0 && (
+                {msgGrounding.length > 0 && (
                   <div
                     className={`pt-2.5 border-t space-y-1.5 ${
                       isLight ? 'border-slate-200/80' : 'border-white/8'
@@ -486,7 +674,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
                   >
                     <p className="text-xs font-medium text-slate-400">Sources</p>
                     <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
-                      {msg.grounding.map((src, i) => (
+                      {msgGrounding.map((src, i) => (
                         <a
                           key={src.uri + i}
                           href={src.uri}
@@ -573,7 +761,7 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
             ) : (
               <div className="flex items-center gap-2 py-1.5 text-sm text-slate-400">
                 <span className="inline-block w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
-                <span>Thinking...</span>
+                <span>{streamingStatus || 'Thinking...'}</span>
               </div>
             )}
           </div>
@@ -593,26 +781,50 @@ export const ChatThread: React.FC<ChatThreadProps> = ({
       )}
 
       {/* Image Lightbox */}
-      {lightboxUrl && (
+      {lightboxImage && (
         <div
-          onClick={() => setLightboxUrl(null)}
+          onClick={() => setLightboxImage(null)}
           className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <button
             type="button"
-            onClick={() => setLightboxUrl(null)}
-            className="absolute top-4 right-4 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer"
+            onClick={() => setLightboxImage(null)}
+            className="absolute top-[max(16px,env(safe-area-inset-top))] right-[max(16px,env(safe-area-inset-right))] min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 cursor-pointer"
             aria-label="Close image preview"
           >
             <X className="w-5 h-5" />
           </button>
-          <img
-            src={lightboxUrl}
-            alt="Full size preview"
-            referrerPolicy="no-referrer"
-            className="max-w-full max-h-[88dvh] rounded-2xl object-contain"
-            onClick={(e) => e.stopPropagation()}
-          />
+
+          {lightboxError ? (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="rounded-2xl bg-[#13161F] border border-white/12 px-6 py-5 text-center space-y-3"
+            >
+              <ImageOff className="w-6 h-6 text-slate-400 mx-auto" />
+              <p className="text-sm text-slate-200">Unable to display full-size image</p>
+              <button
+                type="button"
+                onClick={() => setLightboxError(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-medium cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Try again</span>
+              </button>
+            </div>
+          ) : (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="nova-checkerboard rounded-2xl overflow-hidden max-w-full max-h-[86dvh] border border-white/10 shadow-2xl"
+            >
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.alt}
+                referrerPolicy="no-referrer"
+                onError={() => setLightboxError(true)}
+                className="max-w-full max-h-[86dvh] object-contain block"
+              />
+            </div>
+          )}
         </div>
       )}
 

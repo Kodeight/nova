@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Brain,
   Check,
-  ChevronUp,
   Download,
   FolderKanban,
   ImagePlus,
@@ -10,25 +9,27 @@ import {
   PanelLeft,
   Pencil,
   Search,
-  SquarePen,
+  Settings,
   Trash2,
   User,
   X,
 } from 'lucide-react';
-import { TemporaryChatIcon } from './TemporaryChatIcon';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { ActiveView, AuthUser, ConversationItem, ProjectItem, SettingsSection } from '../types';
 import { AccountMenu } from './AccountMenu';
 
 interface SidebarProps {
   user: AuthUser;
+  displayName?: string;
   onSignOut: () => void;
   openMobile: boolean;
   onCloseMobile: () => void;
   desktopCollapsed: boolean;
   onToggleDesktopCollapsed: () => void;
   activeView: ActiveView;
+  imageModeActive?: boolean;
   onSelectView: (view: ActiveView) => void;
+  onStartImageCreate?: () => void;
   onOpenSettings: (section?: SettingsSection) => void;
   conversations: ConversationItem[];
   activeConversationId: string | null;
@@ -61,27 +62,26 @@ function getBucketLabel(updatedAt: number, now: number): string {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   user,
+  displayName,
   onSignOut,
   openMobile,
   onCloseMobile,
   desktopCollapsed,
   onToggleDesktopCollapsed,
   activeView,
+  imageModeActive = false,
   onSelectView,
+  onStartImageCreate,
   onOpenSettings,
   conversations,
   activeConversationId,
   onSelectConversation,
-  onNewConversation,
   onRenameConversation,
   onDeleteConversation,
   searchQuery,
-  onSearchChange,
   projects,
   activeProjectId,
   onSelectProject,
-  isTemporaryChat = false,
-  onStartTemporaryChat,
   isLight = false,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -90,12 +90,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
+  const resolvedUserName = (displayName || user.name || 'Account').trim();
+
   const navItems: Array<{ id: ActiveView; label: string; icon: React.ReactNode }> = [
     { id: 'chat', label: 'Chats', icon: <MessageSquare className="w-[18px] h-[18px]" strokeWidth={1.75} /> },
     { id: 'projects', label: 'Projects', icon: <FolderKanban className="w-[18px] h-[18px]" strokeWidth={1.75} /> },
     { id: 'create', label: 'Create', icon: <ImagePlus className="w-[18px] h-[18px]" strokeWidth={1.75} /> },
     { id: 'memory', label: 'Memory', icon: <Brain className="w-[18px] h-[18px]" strokeWidth={1.75} /> },
   ];
+
+  const handleNavClick = (id: ActiveView, closeMobile = true) => {
+    if (id === 'create' && onStartImageCreate) {
+      onStartImageCreate();
+    } else {
+      onSelectView(id);
+    }
+    if (closeMobile) {
+      onCloseMobile();
+    }
+  };
+
+  const isNavItemActive = (id: ActiveView) => {
+    if (id === 'create') {
+      return activeView === 'create' || (activeView === 'chat' && imageModeActive);
+    }
+    if (id === 'chat') {
+      return activeView === 'chat' && !imageModeActive;
+    }
+    return activeView === id;
+  };
 
   const groupedConversations = useMemo(() => {
     const now = Date.now();
@@ -129,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           : 'bg-[#0B0D12] lg:bg-[#13161F]/55 lg:border-white/[0.08] text-slate-100 lg:backdrop-blur-2xl'
       }`}
     >
-      {/* Top Brand Row + Sidebar Toggle + New Chat Button */}
+      {/* Top Brand Row: NOVA + Borderless Search + Collapse/Close */}
       <div className="pt-[max(34px,calc(env(safe-area-inset-top)+24px))] lg:pt-4 pb-3 px-4 min-h-[64px] flex items-center justify-between gap-2 shrink-0">
         <span
           className={`font-display text-[15px] font-bold tracking-widest px-1 ${
@@ -139,65 +162,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
           NOVA
         </span>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => {
               onSelectView('search');
               onCloseMobile();
             }}
-            className={`min-h-[42px] min-w-[42px] lg:min-h-[38px] lg:min-w-[38px] lg:w-9 lg:h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+            className={`min-h-[40px] min-w-[40px] lg:min-h-[38px] lg:min-w-[38px] lg:w-9 lg:h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
               isLight
-                ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
-                : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
+                ? 'hover:bg-slate-200/70 text-slate-600 hover:text-slate-900'
+                : 'hover:bg-white/[0.07] text-white/75 hover:text-white'
             }`}
             title="Search chats"
             aria-label="Search chats"
           >
-            <Search className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onNewConversation();
-              onCloseMobile();
-            }}
-            className={`min-h-[42px] min-w-[42px] lg:min-h-[38px] lg:min-w-[38px] lg:w-9 lg:h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
-              isLight
-                ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
-                : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
-            }`}
-            title="New chat"
-            aria-label="New chat"
-          >
-            <SquarePen className="w-4 h-4 shrink-0" strokeWidth={1.75} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onStartTemporaryChat?.();
-              onCloseMobile();
-            }}
-            className={`min-h-[42px] min-w-[42px] lg:min-h-[38px] lg:min-w-[38px] lg:w-9 lg:h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
-              isTemporaryChat
-                ? 'bg-blue-600 text-white border-blue-400/40 shadow-xs'
-                : isLight
-                  ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
-                  : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
-            }`}
-            title={isTemporaryChat ? 'Temporary chat active' : 'Start temporary chat'}
-            aria-label="Temporary chat"
-          >
-            <TemporaryChatIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+            <Search className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} />
           </button>
 
           <button
             type="button"
             onClick={onToggleDesktopCollapsed}
             className={`hidden lg:flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg transition-colors cursor-pointer nova-focus-ring ${
-              isLight ? 'hover:bg-slate-200/70 text-slate-600' : 'hover:bg-white/[0.07] text-white/70 hover:text-white'
+              isLight
+                ? 'hover:bg-slate-200/70 text-slate-600 hover:text-slate-900'
+                : 'hover:bg-white/[0.07] text-white/75 hover:text-white'
             }`}
             aria-label="Collapse sidebar"
             title="Collapse sidebar"
@@ -208,7 +197,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onCloseMobile}
-            className={`lg:hidden min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl transition-colors cursor-pointer nova-focus-ring ${
+            className={`lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg transition-colors cursor-pointer nova-focus-ring ${
               isLight ? 'hover:bg-slate-200/70 text-slate-700' : 'hover:bg-white/[0.08] text-white'
             }`}
             aria-label="Close menu"
@@ -219,23 +208,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Primary Workspace Navigation */}
-      <nav className="px-3 pb-3 space-y-1.5 shrink-0" aria-label="Primary navigation">
+      {/* Primary Workspace Navigation (Gemini-clean: no persistent active pill box, hover-only highlight) */}
+      <nav className="px-3 pb-3 space-y-1 shrink-0" aria-label="Primary navigation">
         {navItems.map((item) => {
-          const active = activeView === item.id;
+          const active = isNavItemActive(item.id);
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => {
-                onSelectView(item.id);
-                onCloseMobile();
-              }}
+              onClick={() => handleNavClick(item.id, true)}
               className={`w-full min-h-[42px] flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-sm transition-colors cursor-pointer whitespace-nowrap nova-focus-ring ${
                 active
                   ? isLight
-                    ? 'bg-blue-600/10 text-blue-700 font-medium'
-                    : 'bg-white/[0.1] text-white font-medium shadow-xs'
+                    ? 'text-blue-700 font-medium hover:bg-slate-200/60'
+                    : 'text-white font-medium hover:bg-white/[0.06]'
                   : isLight
                     ? 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900'
                     : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
@@ -249,7 +235,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : 'text-white'
                     : isLight
                       ? 'text-slate-600'
-                      : 'text-white/80'
+                      : 'text-white/75'
                 }
               >
                 {item.icon}
@@ -289,122 +275,133 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {searchQuery ? 'No matching conversations' : 'No saved conversations yet'}
             </p>
           ) : (
-          groupedConversations.map((group) => (
-            <div key={group.label} className="space-y-1">
-              <p
-                className={`px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider ${
-                  isLight ? 'text-slate-400' : 'text-white/40'
-                }`}
-              >
-                {group.label}
-              </p>
-              <div className="space-y-1">
-                {group.items.map((conv) => {
-                  const isActive = conv.id === activeConversationId && activeView === 'chat';
-                  const isEditing = editingId === conv.id;
-                  const projName = getProjectName(conv.projectId);
+            groupedConversations.map((group) => (
+              <div key={group.label} className="space-y-1">
+                <p
+                  className={`px-3 pt-2 pb-1 text-[11px] font-semibold uppercase tracking-wider ${
+                    isLight ? 'text-slate-400' : 'text-white/40'
+                  }`}
+                >
+                  {group.label}
+                </p>
+                <div className="space-y-0.5">
+                  {group.items.map((conv) => {
+                    const isActive = conv.id === activeConversationId && activeView === 'chat';
+                    const isEditing = editingId === conv.id;
+                    const projName = getProjectName(conv.projectId);
 
-                  return (
-                    <div
-                      key={conv.id}
-                      className={`group flex items-center gap-2 rounded-xl px-3 min-h-[40px] transition-colors ${
-                        isActive
-                          ? isLight
-                            ? 'bg-slate-200/85 text-slate-950 font-medium'
-                            : 'bg-white/[0.1] text-white font-medium shadow-xs'
-                          : isLight
-                            ? 'text-slate-700 hover:bg-slate-200/55'
-                            : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
-                      }`}
-                    >
-                      {isEditing ? (
-                        <div className="flex items-center gap-1.5 w-full py-1">
-                          <input
-                            type="text"
-                            value={editTitle}
-                            onChange={(e) => setEditTitle(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' && editTitle.trim()) {
-                                onRenameConversation(conv.id, editTitle.trim());
-                                setEditingId(null);
-                              } else if (e.key === 'Escape') {
-                                setEditingId(null);
-                              }
-                            }}
-                            autoFocus
-                            className="flex-1 bg-transparent text-xs outline-none border-b border-blue-500 py-0.5 text-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (editTitle.trim()) {
-                                onRenameConversation(conv.id, editTitle.trim());
-                              }
-                              setEditingId(null);
-                            }}
-                            className="p-1 text-emerald-400 cursor-pointer"
-                            aria-label="Confirm rename"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onSelectConversation(conv.id);
-                              onSelectView('chat');
-                              onCloseMobile();
-                            }}
-                            className="flex-1 min-w-0 text-left py-2 cursor-pointer"
-                          >
-                            <div className="text-[13px] truncate leading-snug">{conv.title || 'New conversation'}</div>
-                            {projName && (
-                              <div className="text-[11px] text-white/40 truncate mt-0.5">{projName}</div>
-                            )}
-                          </button>
-
-                          <div className="flex items-center opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity shrink-0">
+                    return (
+                      <div
+                        key={conv.id}
+                        className={`group flex items-center gap-2 rounded-xl px-3 min-h-[40px] transition-colors ${
+                          isActive
+                            ? isLight
+                              ? 'text-slate-950 font-medium hover:bg-slate-200/60'
+                              : 'text-white font-medium hover:bg-white/[0.06]'
+                            : isLight
+                              ? 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-950'
+                              : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        {isEditing ? (
+                          <div className="flex items-center gap-1.5 w-full py-1">
+                            <input
+                              type="text"
+                              value={editTitle}
+                              onChange={(e) => setEditTitle(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && editTitle.trim()) {
+                                  onRenameConversation(conv.id, editTitle.trim());
+                                  setEditingId(null);
+                                } else if (e.key === 'Escape') {
+                                  setEditingId(null);
+                                }
+                              }}
+                              autoFocus
+                              className={`flex-1 bg-transparent text-xs outline-none border-b border-blue-500 py-0.5 ${
+                                isLight ? 'text-slate-900' : 'text-white'
+                              }`}
+                            />
                             <button
                               type="button"
                               onClick={() => {
-                                setEditingId(conv.id);
-                                setEditTitle(conv.title);
+                                if (editTitle.trim()) {
+                                  onRenameConversation(conv.id, editTitle.trim());
+                                }
+                                setEditingId(null);
                               }}
-                              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                                isLight
-                                  ? 'text-slate-500 hover:text-slate-900'
-                                  : 'text-white/50 hover:text-white'
-                              }`}
-                              aria-label="Rename conversation"
+                              className="p-1 text-emerald-400 cursor-pointer"
+                              aria-label="Confirm rename"
                             >
-                              <Pencil className="w-3.5 h-3.5" strokeWidth={1.75} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteConversation(conv.id)}
-                              className="p-1.5 rounded-lg text-white/50 hover:text-[#EF4444] transition-colors cursor-pointer"
-                              aria-label="Delete conversation"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                              <Check className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectConversation(conv.id);
+                                onSelectView('chat');
+                                onCloseMobile();
+                              }}
+                              className="flex-1 min-w-0 text-left py-2 cursor-pointer"
+                            >
+                              <div className="text-[13px] truncate leading-snug">
+                                {conv.title || 'New conversation'}
+                              </div>
+                              {projName && (
+                                <div
+                                  className={`text-[11px] truncate mt-0.5 ${
+                                    isLight ? 'text-slate-400' : 'text-white/40'
+                                  }`}
+                                >
+                                  {projName}
+                                </div>
+                              )}
+                            </button>
+
+                            <div className="flex items-center opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(conv.id);
+                                  setEditTitle(conv.title);
+                                }}
+                                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                  isLight
+                                    ? 'text-slate-500 hover:text-slate-900'
+                                    : 'text-white/50 hover:text-white'
+                                }`}
+                                aria-label="Rename conversation"
+                              >
+                                <Pencil className="w-3.5 h-3.5" strokeWidth={1.75} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteConversation(conv.id)}
+                                className={`p-1.5 rounded-lg hover:text-[#EF4444] transition-colors cursor-pointer ${
+                                  isLight ? 'text-slate-500' : 'text-white/50'
+                                }`}
+                                aria-label="Delete conversation"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))
+            ))
           )}
         </div>
       </div>
 
-      {/* Anchored Footer: Install PWA + My Account Row */}
+      {/* Anchored Footer: Install PWA + User Name + Settings Gear Icon */}
       <div className="relative px-3.5 pt-1.5 space-y-1.5 pb-[max(12px,env(safe-area-inset-bottom))] shrink-0">
-
         <AccountMenu
           open={accountMenuOpen}
           onClose={() => setAccountMenuOpen(false)}
@@ -440,27 +437,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
 
-        {/* My Account Entry — Simple User Icon, No Profile Picture, Entire Row Clickable */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setAccountMenuOpen((o) => !o);
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-          aria-expanded={accountMenuOpen}
-          aria-haspopup="menu"
-          className={`w-full min-h-[44px] px-3 py-1.5 rounded-xl flex items-center justify-between gap-3 text-left transition-colors cursor-pointer nova-focus-ring ${
-            accountMenuOpen
-              ? isLight
-                ? 'bg-slate-200/80 text-slate-950'
-                : 'bg-white/[0.12] text-white'
-              : isLight
-                ? 'hover:bg-slate-200/60 text-slate-800'
-                : 'hover:bg-white/[0.06] text-white'
-          }`}
-        >
-          <span className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setAccountMenuOpen((o) => !o);
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            aria-expanded={accountMenuOpen}
+            aria-haspopup="menu"
+            className={`flex-1 min-w-0 min-h-[44px] px-2.5 py-1.5 rounded-xl flex items-center gap-3 text-left transition-colors cursor-pointer nova-focus-ring ${
+              accountMenuOpen
+                ? isLight
+                  ? 'bg-slate-200/75 text-slate-950'
+                  : 'bg-white/[0.1] text-white'
+                : isLight
+                  ? 'hover:bg-slate-200/60 text-slate-800'
+                  : 'hover:bg-white/[0.06] text-white'
+            }`}
+          >
             <span
               className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
                 isLight ? 'bg-slate-200/80 text-slate-700' : 'bg-white/[0.08] text-white'
@@ -468,17 +464,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <User className="w-[18px] h-[18px]" strokeWidth={1.75} />
             </span>
-            <span className="min-w-0">
-              <span className={`block text-sm font-medium leading-tight truncate ${isLight ? 'text-slate-900' : 'text-white'}`}>My account</span>
-              <span className={`block text-[11px] truncate mt-0.5 ${isLight ? 'text-slate-500' : 'text-white/50'}`}>{user.name}</span>
+            <span
+              className={`block text-sm font-medium leading-tight truncate ${
+                isLight ? 'text-slate-900' : 'text-white'
+              }`}
+            >
+              {resolvedUserName}
             </span>
-          </span>
-          <ChevronUp
-            className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
-              isLight ? 'text-slate-500' : 'text-white/50'
-            } ${accountMenuOpen ? 'rotate-180' : ''}`}
-          />
-        </button>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAccountMenuOpen(false);
+              onOpenSettings('preferences');
+              onCloseMobile();
+            }}
+            className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer nova-focus-ring ${
+              isLight
+                ? 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-950'
+                : 'text-white/70 hover:bg-white/[0.08] hover:text-white'
+            }`}
+            title="Settings"
+            aria-label="Settings"
+          >
+            <Settings className="w-[18px] h-[18px]" strokeWidth={1.75} />
+          </button>
+        </div>
       </div>
 
       {showIOSGuide && (
@@ -516,15 +528,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           : 'bg-transparent border-white/[0.08] text-slate-100'
       }`}
     >
-      {/* Top: Expand Toggle + New Chat */}
-      <div className="flex flex-col items-center gap-2.5 w-full px-2 shrink-0">
+      {/* Top: Borderless Expand Toggle + Search */}
+      <div className="flex flex-col items-center gap-2 w-full px-2 shrink-0">
         <button
           type="button"
           onClick={onToggleDesktopCollapsed}
-          className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+          className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
             isLight
               ? 'hover:bg-slate-200/70 text-slate-700'
-              : 'hover:bg-white/[0.08] text-white/70 hover:text-white'
+              : 'hover:bg-white/[0.08] text-white/75 hover:text-white'
           }`}
           title="Open sidebar"
           aria-label="Open sidebar"
@@ -534,52 +546,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           type="button"
-          onClick={() => onNewConversation()}
-          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+          onClick={() => onSelectView('search')}
+          className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
             isLight
-              ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
-              : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
+              ? 'hover:bg-slate-200/70 text-slate-700'
+              : 'hover:bg-white/[0.08] text-white/75 hover:text-white'
           }`}
-          title="New chat"
-          aria-label="New chat"
+          title="Search chats"
+          aria-label="Search chats"
         >
-          <SquarePen className="w-4 h-4" strokeWidth={1.75} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onStartTemporaryChat?.()}
-          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
-            isTemporaryChat
-              ? 'bg-blue-600 text-white border-blue-400/40 shadow-xs'
-              : isLight
-                ? 'bg-white border-slate-200/90 text-slate-800 hover:bg-slate-50 shadow-xs'
-                : 'bg-white/[0.06] border-white/[0.1] text-white hover:bg-white/[0.1]'
-          }`}
-          title={isTemporaryChat ? 'Temporary chat active' : 'Temporary chat'}
-          aria-label="Temporary chat"
-        >
-          <TemporaryChatIcon className="w-4 h-4" strokeWidth={1.75} />
+          <Search className="w-[18px] h-[18px]" strokeWidth={1.75} />
         </button>
       </div>
 
-      {/* Middle: Navigation view icons */}
+      {/* Middle: Navigation view icons (no persistent active pill box, hover-only highlight) */}
       <div className="flex flex-col items-center gap-2 w-full px-2 my-auto">
         {navItems.map((item) => {
-          const active = activeView === item.id;
+          const active = isNavItemActive(item.id);
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelectView(item.id)}
+              onClick={() => handleNavClick(item.id, false)}
               className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
                 active
                   ? isLight
-                    ? 'bg-slate-900/10 text-slate-950 font-medium'
-                    : 'bg-white/[0.12] text-white'
+                    ? 'text-blue-700 hover:bg-slate-200/60'
+                    : 'text-white hover:bg-white/[0.06]'
                   : isLight
-                    ? 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900'
-                    : 'text-white/70 hover:bg-white/[0.06] hover:text-white'
+                    ? 'text-slate-500 hover:bg-slate-200/60 hover:text-slate-900'
+                    : 'text-white/60 hover:bg-white/[0.06] hover:text-white'
               }`}
               title={item.label}
               aria-label={item.label}
@@ -590,8 +586,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </div>
 
-      {/* Bottom: My Account icon */}
-      <div className="relative flex flex-col items-center w-full px-2 shrink-0">
+      {/* Bottom: Settings + Account icon */}
+      <div className="relative flex flex-col items-center gap-2 w-full px-2 shrink-0">
         <AccountMenu
           open={accountMenuOpen && desktopCollapsed}
           onClose={() => setAccountMenuOpen(false)}
@@ -602,6 +598,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           variant="sidebar-popover"
           isLight={isLight}
         />
+        <button
+          type="button"
+          onClick={() => {
+            setAccountMenuOpen(false);
+            onOpenSettings('preferences');
+          }}
+          className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer nova-focus-ring ${
+            isLight
+              ? 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-950'
+              : 'text-white/70 hover:bg-white/[0.08] hover:text-white'
+          }`}
+          title="Settings"
+          aria-label="Settings"
+        >
+          <Settings className="w-[18px] h-[18px]" strokeWidth={1.75} />
+        </button>
         <button
           type="button"
           onClick={(e) => {
@@ -618,8 +630,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 ? 'bg-slate-200/80 text-slate-700 hover:bg-slate-200'
                 : 'bg-white/[0.08] text-white hover:bg-white/[0.12]'
           }`}
-          title="My account"
-          aria-label="My account"
+          title={resolvedUserName}
+          aria-label={resolvedUserName}
           aria-expanded={accountMenuOpen}
         >
           <User className="w-[18px] h-[18px]" strokeWidth={1.75} />
