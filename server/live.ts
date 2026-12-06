@@ -1,10 +1,15 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Modality, type LiveServerMessage } from '@google/genai';
-import { verifyBearerToken, verifyRefreshCookieReadOnly } from './auth.ts';
+import {
+  ensureRequestSessionSynced,
+  verifyBearerToken,
+  verifyRefreshCookieReadOnly,
+} from './auth.ts';
 import {
   createConversation,
   createMessage,
+  ensureStoreReady,
   getConversation,
   getProject,
   getSettings,
@@ -32,8 +37,21 @@ export function attachLiveVoiceServer(server: HttpServer): WebSocketServer {
   wss.on('connection', async (clientWs: WebSocket, req: IncomingMessage) => {
     const url = new URL(req.url || '/ws/live', 'http://localhost');
     const token = url.searchParams.get('token');
-    const cookieAuth = verifyRefreshCookieReadOnly(req as unknown as import('express').Request);
-    const user = verifyBearerToken(token) || cookieAuth?.user || null;
+    await ensureStoreReady();
+    const syntheticReq = {
+      headers: {
+        ...req.headers,
+        authorization: token ? `Bearer ${token}` : req.headers.authorization,
+      },
+    } as unknown as import('express').Request;
+    await ensureRequestSessionSynced(syntheticReq);
+
+    const cookieAuth = verifyRefreshCookieReadOnly(syntheticReq);
+    let user = verifyBearerToken(token) || cookieAuth?.user || null;
+    if (!user) {
+      await ensureRequestSessionSynced(syntheticReq, { forceSync: true });
+      user = verifyBearerToken(token) || verifyRefreshCookieReadOnly(syntheticReq)?.user || null;
+    }
     if (!user) {
       clientWs.send(
         JSON.stringify({

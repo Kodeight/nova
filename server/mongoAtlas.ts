@@ -115,7 +115,10 @@ export function persistStoreToMongo(storeData: {
       if (storeData.signingSecret) {
         await db.collection('metadata').updateOne(
           { key: 'app_meta' },
-          { $set: { signingSecret: storeData.signingSecret, updatedAt: Date.now() } },
+          {
+            $set: { updatedAt: Date.now() },
+            $setOnInsert: { signingSecret: storeData.signingSecret },
+          },
           { upsert: true }
         );
       }
@@ -234,14 +237,21 @@ export async function loadStoreFromMongo(): Promise<any | null> {
 
 export async function fetchMongoSessionAndUser(
   sessionId: string
-): Promise<{ session: any | null; user: any | null } | null> {
+): Promise<{ session: any | null; user: any | null; signingSecret?: string } | null> {
   const db = await getMongoDb();
   if (!db) return null;
 
   try {
-    const rawSession = await db.collection('sessions').findOne({ id: sessionId });
+    const [rawSession, metaDoc] = await Promise.all([
+      db.collection('sessions').findOne({ id: sessionId }),
+      db.collection('metadata').findOne({ key: 'app_meta' }),
+    ]);
+    const signingSecret =
+      typeof metaDoc?.signingSecret === 'string' && metaDoc.signingSecret.length >= 32
+        ? metaDoc.signingSecret
+        : undefined;
     if (!rawSession) {
-      return { session: null, user: null };
+      return { session: null, user: null, signingSecret };
     }
     const { _id: _sid, ...session } = rawSession;
     const rawUser = session.userId
@@ -252,7 +262,7 @@ export async function fetchMongoSessionAndUser(
       const { _id: _uid, ...cleanUser } = rawUser;
       user = cleanUser;
     }
-    return { session, user };
+    return { session, user, signingSecret };
   } catch (err) {
     console.error('Error fetching session from MongoDB:', err);
     resetMongoConnection();
@@ -293,7 +303,10 @@ export async function upsertMongoAuthBundle(bundle: {
       tasks.push(
         db.collection('metadata').updateOne(
           { key: 'app_meta' },
-          { $set: { signingSecret: bundle.signingSecret, updatedAt: Date.now() } },
+          {
+            $set: { updatedAt: Date.now() },
+            $setOnInsert: { signingSecret: bundle.signingSecret },
+          },
           { upsert: true }
         )
       );

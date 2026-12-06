@@ -63,6 +63,7 @@ let currentToken: string | null = null;
 let currentExpiresAt = 0;
 let currentUser: AuthUser | null = null;
 let refreshInFlight: Promise<{ ok: true; session: SessionCredentials } | { ok: false; fatal: boolean }> | null = null;
+let refreshInFlightForced = false;
 let proactiveTimer: number | null = null;
 
 const invalidatedListeners = new Set<() => void>();
@@ -341,16 +342,23 @@ async function performRefreshNetworkCall(): Promise<
   return { ok: false, fatal: false };
 }
 
-export function refreshSessionSingleFlight(): Promise<
-  { ok: true; session: SessionCredentials } | { ok: false; fatal: boolean }
-> {
-  if (refreshInFlight) return refreshInFlight;
+export async function refreshSessionSingleFlight(
+  options: { force?: boolean } = {}
+): Promise<{ ok: true; session: SessionCredentials } | { ok: false; fatal: boolean }> {
+  const force = Boolean(options.force);
+  if (refreshInFlight) {
+    if (!force || refreshInFlightForced) {
+      return refreshInFlight;
+    }
+    await refreshInFlight.catch(() => undefined);
+  }
 
+  refreshInFlightForced = force;
   const runner = (async () => {
     const navLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     if (navLocks?.request) {
       return navLocks.request('nova_auth_refresh_lock', async () => {
-        if (currentToken && currentUser && currentExpiresAt - Date.now() > 120_000) {
+        if (!force && currentToken && currentUser && currentExpiresAt - Date.now() > 120_000) {
           return {
             ok: true as const,
             session: { user: currentUser, token: currentToken, expiresAt: currentExpiresAt },
@@ -361,22 +369,27 @@ export function refreshSessionSingleFlight(): Promise<
     }
     return performRefreshNetworkCall();
   })().finally(() => {
-    refreshInFlight = null;
+    if (refreshInFlight === runner) {
+      refreshInFlight = null;
+      refreshInFlightForced = false;
+    }
   });
 
   refreshInFlight = runner;
   return runner;
 }
 
-export async function ensureFreshAccessToken(): Promise<string | null> {
-  if (currentToken && currentExpiresAt - Date.now() > 60_000) {
+export async function ensureFreshAccessToken(
+  options: { force?: boolean } = {}
+): Promise<string | null> {
+  if (!options.force && currentToken && currentExpiresAt - Date.now() > 60_000) {
     return currentToken;
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     // Offline: never log out; return existing token if present
     return currentToken;
   }
-  const refreshed = await refreshSessionSingleFlight();
+  const refreshed = await refreshSessionSingleFlight({ force: options.force });
   if (refreshed.ok) {
     return refreshed.session.token;
   }
@@ -441,15 +454,13 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
             clearLocalSession(false);
             return { status: 'unauthenticated' };
           }
-          if (currentToken) {
-            const refreshed = await refreshSessionSingleFlight();
-            if (refreshed.ok) {
-              return { status: 'authenticated', session: refreshed.session, degraded: false };
-            }
-            if (refreshed.fatal) {
-              clearLocalSession(false);
-              return { status: 'unauthenticated' };
-            }
+          const refreshed = await refreshSessionSingleFlight({ force: true });
+          if (refreshed.ok) {
+            return { status: 'authenticated', session: refreshed.session, degraded: false };
+          }
+          if (refreshed.fatal) {
+            clearLocalSession(false);
+            return { status: 'unauthenticated' };
           }
           return {
             status: 'authenticated',
@@ -511,15 +522,13 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         return { status: 'unauthenticated' };
       }
 
-      if (currentToken) {
-        const refreshed = await refreshSessionSingleFlight();
-        if (refreshed.ok) {
-          return { status: 'authenticated', session: refreshed.session, degraded: false };
-        }
-        if (refreshed.fatal) {
-          clearLocalSession(false);
-          return { status: 'unauthenticated' };
-        }
+      const refreshed = await refreshSessionSingleFlight({ force: true });
+      if (refreshed.ok) {
+        return { status: 'authenticated', session: refreshed.session, degraded: false };
+      }
+      if (refreshed.fatal) {
+        clearLocalSession(false);
+        return { status: 'unauthenticated' };
       }
 
       return {
@@ -580,8 +589,23 @@ export async function apiFetch(
     timeoutMs
   );
 
-  if (res.status === 401 && token) {
-    const refreshed = await refreshSessionSingleFlight();
+  if (res.status === 401) {
+    let responseCode: string | undefined;
+    try {
+      const cloned = res.clone();
+      const errBody = (await cloned.json()) as { code?: string };
+      responseCode = errBody?.code;
+    } catch {
+      // Ignore non-JSON error body
+    }
+
+    if (responseCode === 'SESSION_REVOKED') {
+      clearLocalSession(true);
+      for (const fn of invalidatedListeners) fn();
+      return res;
+    }
+
+    const refreshed = await refreshSessionSingleFlight({ force: true });
     if (refreshed.ok) {
       res = await fetchWithTimeout(
         input,

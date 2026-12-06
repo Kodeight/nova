@@ -272,23 +272,34 @@ export function clearRefreshCookie(req: Request, res: Response): void {
   res.append('Set-Cookie', attrs.join('; '));
 }
 
+function getCandidateHosts(req: Request): string[] {
+  const candidates = [
+    ...String(req.headers['x-forwarded-host'] || '').split(','),
+    ...String(req.headers.host || '').split(','),
+  ]
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return candidates;
+}
+
 export function verifyCookieCsrf(req: Request): boolean {
   if (String(req.headers['x-requested-with'] || '').toLowerCase() === 'nova-client') {
     return true;
   }
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const hosts = getCandidateHosts(req);
+  if (hosts.length === 0) return true;
   const origin = req.headers.origin;
   const referer = req.headers.referer;
   if (origin) {
     try {
-      return new URL(origin).host === host;
+      return hosts.includes(new URL(origin).host.toLowerCase());
     } catch {
       return false;
     }
   }
   if (referer) {
     try {
-      return new URL(referer).host === host;
+      return hosts.includes(new URL(referer).host.toLowerCase());
     } catch {
       return false;
     }
@@ -311,6 +322,20 @@ export function extractRefreshCookieSessionId(req: Request): string | null {
   return parseRefreshCookieValue(cookies[REFRESH_COOKIE_NAME])?.sessionId ?? null;
 }
 
+function decodeUnverifiedBearerSessionId(rawToken: string | null | undefined): string | null {
+  if (!rawToken) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1]) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      sid?: unknown;
+    };
+    return typeof parsed.sid === 'string' && parsed.sid.length > 0 ? parsed.sid : null;
+  } catch {
+    return null;
+  }
+}
+
 export function extractBearerSessionId(req: Request): string | null {
   const payload = verifyAccessTokenPayload(extractBearerToken(req), { allowExpired: true });
   return payload?.sid ?? null;
@@ -321,14 +346,19 @@ export async function ensureRequestSessionSynced(
   options: { forceSync?: boolean } = {}
 ): Promise<'ok' | 'db_unavailable'> {
   if (!isMongoConfigured()) return 'ok';
-  const sessionId = extractRefreshCookieSessionId(req) || extractBearerSessionId(req);
+  const sessionId =
+    extractRefreshCookieSessionId(req) ||
+    extractBearerSessionId(req) ||
+    decodeUnverifiedBearerSessionId(extractBearerToken(req));
   if (!sessionId) return 'ok';
 
   const localSession = getRawSessionForRefresh(sessionId);
+  const localUser = localSession ? findUserById(localSession.userId) : null;
   const lastSync = lastSessionMongoSyncAt.get(sessionId) ?? 0;
   const needsSync =
     options.forceSync ||
     !localSession ||
+    !localUser ||
     Date.now() - lastSync > SESSION_SYNC_INTERVAL_MS;
 
   if (!needsSync) return 'ok';
@@ -338,8 +368,8 @@ export async function ensureRequestSessionSynced(
     lastSessionMongoSyncAt.set(sessionId, Date.now());
     return 'ok';
   }
-  // If we already have the session cached in memory, survive transient MongoDB outage
-  if (localSession) {
+  // If we already have the session and user cached in memory, survive transient MongoDB outage
+  if (localSession && localUser) {
     return 'ok';
   }
   return 'db_unavailable';
@@ -534,6 +564,25 @@ export function refreshSessionFromBearer(req: Request, res: Response): RefreshRe
   };
 }
 
+function tryAuthenticateRequest(req: Request): { user: PublicUser; session: SessionRecord } | null {
+  const token = extractBearerToken(req);
+  const verified = verifyAccessTokenWithSession(token);
+  if (verified) {
+    return verified;
+  }
+
+  // Fallback to valid HttpOnly refresh cookie if bearer token is absent, expired, or stale
+  const isSafeMethod = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
+  if (isSafeMethod || verifyCookieCsrf(req)) {
+    const cookieAuth = verifyRefreshCookieReadOnly(req);
+    if (cookieAuth) {
+      return cookieAuth;
+    }
+  }
+
+  return null;
+}
+
 export async function requireAuth(
   req: AuthenticatedRequest,
   res: Response,
@@ -548,29 +597,37 @@ export async function requireAuth(
     return;
   }
 
-  const token = extractBearerToken(req);
-  const verified = verifyAccessTokenWithSession(token);
-  if (verified) {
-    req.user = verified.user;
-    req.sessionId = verified.session.id;
+  let authMatch = tryAuthenticateRequest(req);
+
+  if (!authMatch && isMongoConfigured()) {
+    const candidateId =
+      extractRefreshCookieSessionId(req) ||
+      decodeUnverifiedBearerSessionId(extractBearerToken(req));
+    if (candidateId) {
+      const forcedSync = await ensureRequestSessionSynced(req, { forceSync: true });
+      if (forcedSync === 'db_unavailable') {
+        res.status(503).json({
+          error: 'Database temporarily unavailable. Retrying shortly.',
+          code: 'DATABASE_UNAVAILABLE',
+        });
+        return;
+      }
+      authMatch = tryAuthenticateRequest(req);
+    }
+  }
+
+  if (authMatch) {
+    req.user = authMatch.user;
+    req.sessionId = authMatch.session.id;
     next();
     return;
   }
 
-  // Fallback to valid HttpOnly refresh cookie if bearer token is absent or expired
-  const isSafeMethod = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
-  if (isSafeMethod || verifyCookieCsrf(req)) {
-    const cookieAuth = verifyRefreshCookieReadOnly(req);
-    if (cookieAuth) {
-      req.user = cookieAuth.user;
-      req.sessionId = cookieAuth.session.id;
-      next();
-      return;
-    }
-  }
-
   // Distinguish genuinely revoked sessions from expired/missing access tokens
-  const candidateSessionId = extractRefreshCookieSessionId(req) || extractBearerSessionId(req);
+  const candidateSessionId =
+    extractRefreshCookieSessionId(req) ||
+    extractBearerSessionId(req) ||
+    decodeUnverifiedBearerSessionId(extractBearerToken(req));
   if (candidateSessionId) {
     const rawSession = getRawSessionForRefresh(candidateSessionId);
     if (rawSession?.revokedAt) {

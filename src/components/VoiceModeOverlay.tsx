@@ -1243,7 +1243,7 @@ export const VoiceModeOverlay: React.FC<VoiceModeOverlayProps> = ({
         if (abort.signal.aborted || cancelled) return;
 
         if (transRes.status === 401) {
-          const renewed = await ensureFreshAccessToken();
+          const renewed = await ensureFreshAccessToken({ force: true });
           if (abort.signal.aborted || cancelled) return;
           if (renewed) {
             transRes = await sendTranscribe();

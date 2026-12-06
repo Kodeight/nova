@@ -234,6 +234,26 @@ app.get('/api/auth/session', async (req, res) => {
     return;
   }
 
+  if (restored.code !== 'SESSION_REVOKED' && extractBearerToken(req)) {
+    const bearerRestored = refreshSessionFromBearer(req, res);
+    if (bearerRestored?.ok) {
+      if (bearerRestored.mutated) {
+        await persistAuthBundleToMongo({ sessionId: bearerRestored.sessionId });
+      }
+      res.json({
+        authenticated: true,
+        user: bearerRestored.user,
+        token: bearerRestored.token,
+        expiresAt: bearerRestored.expiresAt,
+      });
+      return;
+    }
+    if (bearerRestored && !bearerRestored.ok && bearerRestored.code === 'SESSION_REVOKED') {
+      res.json({ authenticated: false, code: 'SESSION_REVOKED' });
+      return;
+    }
+  }
+
   res.json({ authenticated: false, code: restored.code });
 });
 
@@ -265,7 +285,7 @@ app.post('/api/auth/refresh', async (req, res) => {
     return;
   }
 
-  if (refreshed.code === 'NO_COOKIE') {
+  if (refreshed.code !== 'SESSION_REVOKED') {
     const bearerRefreshed = refreshSessionFromBearer(req, res);
     if (bearerRefreshed) {
       if (bearerRefreshed.ok) {

@@ -996,7 +996,7 @@ export default function App() {
         if (result.aborted) return;
 
         if (result.status === 401) {
-          const refreshed = await refreshSessionSingleFlight();
+          const refreshed = await refreshSessionSingleFlight({ force: true });
           if (refreshed.ok) {
             result = await uploadWithToken(refreshed.session.token);
             if (result.aborted) return;
@@ -1182,7 +1182,17 @@ export default function App() {
       });
 
       if (!res.ok || !res.body) {
-        throw new Error(`Request failed (${res.status}).`);
+        let serverError = '';
+        try {
+          const errJson = (await res.json()) as { error?: string };
+          if (errJson?.error) serverError = errJson.error;
+        } catch {
+          // Ignore non-JSON error body
+        }
+        if (res.status === 401) {
+          throw new Error('Could not verify your session right now. Please tap Retry.');
+        }
+        throw new Error(serverError || `Request failed (${res.status}).`);
       }
 
       const reader = res.body.getReader();

@@ -537,6 +537,10 @@ export async function syncSessionFromMongo(
     return 'db_unavailable';
   }
   let changed = false;
+  if (res.signingSecret && res.signingSecret !== store.signingSecret) {
+    store.signingSecret = res.signingSecret;
+    changed = true;
+  }
   if (res.session) {
     upsertInMemorySession(res.session as SessionRecord);
     changed = true;

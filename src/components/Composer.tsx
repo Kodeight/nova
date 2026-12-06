@@ -551,9 +551,9 @@ export const Composer: React.FC<ComposerProps> = ({
             </div>
           )}
 
-          {/* Main Input Row (Text streams live into this textarea during dictation) */}
-          <div className="flex items-end gap-1.5 pl-2.5 pr-2.5 py-1.5">
-            {/* Left Slot: Always keep (+) Attach button on the left */}
+          {/* Main Input Row (Text streams live into this textarea during dictation; buttons stay vertically centered at any line count) */}
+          <div className="flex items-center gap-1.5 pl-2.5 pr-2.5 py-1.5">
+            {/* Left Slot: Always keep (+) Attach button vertically centered on the left */}
             <button
               ref={plusBtnRef}
               type="button"
@@ -562,7 +562,7 @@ export const Composer: React.FC<ComposerProps> = ({
                 e.stopPropagation();
                 setMenuOpen((prev) => !prev);
               }}
-              className={`min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-45 ${
+              className={`self-center h-[42px] w-[42px] min-h-[42px] min-w-[42px] flex items-center justify-center rounded-full transition-colors shrink-0 cursor-pointer disabled:opacity-45 ${
                 isLight
                   ? 'text-slate-700 hover:text-slate-950 hover:bg-slate-900/5'
                   : 'text-slate-300 hover:text-white hover:bg-white/10'
@@ -589,7 +589,7 @@ export const Composer: React.FC<ComposerProps> = ({
               onPaste={handlePaste}
               placeholder={isDictating ? 'Speak now — words appear here...' : 'Ask anything...'}
               aria-label="Message"
-              className={`flex-1 resize-none bg-transparent border-0 outline-none py-2.5 px-1 text-[15px] leading-6 max-h-[150px] nova-scroll ${
+              className={`self-center flex-1 resize-none bg-transparent border-0 outline-none py-2.5 px-1 text-[15px] leading-6 max-h-[150px] nova-scroll ${
                 isLight
                   ? 'text-slate-900 placeholder:text-slate-500'
                   : 'text-white placeholder:text-slate-400'
@@ -597,7 +597,7 @@ export const Composer: React.FC<ComposerProps> = ({
             />
 
             {/* Right Slot: Stop Recording + Send during dictation, or Mic/Voice/Send in idle */}
-            <div className="flex items-center gap-1.5 shrink-0 pb-[1px] min-h-[42px]">
+            <div className="flex items-center gap-1.5 shrink-0 self-center min-h-[42px]">
               {isDictating ? (
                 <>
                   <button
