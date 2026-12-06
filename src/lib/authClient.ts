@@ -5,13 +5,17 @@ import type {
   NovaSettings,
   ProjectItem,
 } from '../types';
-import { computeBackoffDelay, fetchWithTimeout } from './connectionManager';
+import { computeBackoffDelay, fetchWithTimeout, probeServerHealthDetailed } from './connectionManager';
 
 export interface SessionCredentials {
   user: AuthUser;
   token: string;
   expiresAt: number;
 }
+
+export type RefreshAttemptResult =
+  | { ok: true; session: SessionCredentials }
+  | { ok: false; fatal: boolean; code?: string; transient?: boolean };
 
 export type BootRestoreResult =
   | {
@@ -20,6 +24,7 @@ export type BootRestoreResult =
       degraded?: boolean;
       degradedReason?: 'transient' | 'missing_session';
     }
+  | { status: 'needs_reauth'; user: AuthUser; reason?: string }
   | { status: 'unauthenticated' }
   | { status: 'network_error'; reason?: 'offline' | 'backend_unavailable' | 'network_error' };
 
@@ -62,7 +67,7 @@ export function getNovaRequestHeaders(extra?: HeadersInit): Headers {
 let currentToken: string | null = null;
 let currentExpiresAt = 0;
 let currentUser: AuthUser | null = null;
-let refreshInFlight: Promise<{ ok: true; session: SessionCredentials } | { ok: false; fatal: boolean }> | null = null;
+let refreshInFlight: Promise<RefreshAttemptResult> | null = null;
 let refreshInFlightForced = false;
 let proactiveTimer: number | null = null;
 
@@ -273,9 +278,7 @@ export function getInMemoryAccessToken(): string | null {
   return currentToken;
 }
 
-async function performRefreshNetworkCall(): Promise<
-  { ok: true; session: SessionCredentials } | { ok: false; fatal: boolean }
-> {
+async function performRefreshNetworkCall(): Promise<RefreshAttemptResult> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const headers = getNovaRequestHeaders();
@@ -320,31 +323,31 @@ async function performRefreshNetworkCall(): Promise<
         }
         // Only treat an explicit server revocation as fatal; never log out on transient gaps
         if (code === 'SESSION_REVOKED') {
-          return { ok: false, fatal: true };
+          return { ok: false, fatal: true, code, transient: false };
         }
-        return { ok: false, fatal: false };
+        return { ok: false, fatal: false, code: code || 'UNAUTHORIZED', transient: false };
       }
 
-      // Transient 403/429/5xx -> retry briefly before returning non-fatal error
+      // Transient 403/429/5xx -> retry briefly before returning transient error
       if (attempt === 0) {
         await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 450, maxMs: 1200 })));
         continue;
       }
-      return { ok: false, fatal: false };
+      return { ok: false, fatal: false, transient: true };
     } catch {
       if (attempt === 0) {
         await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 450, maxMs: 1200 })));
         continue;
       }
-      return { ok: false, fatal: false };
+      return { ok: false, fatal: false, transient: true };
     }
   }
-  return { ok: false, fatal: false };
+  return { ok: false, fatal: false, transient: true };
 }
 
 export async function refreshSessionSingleFlight(
   options: { force?: boolean } = {}
-): Promise<{ ok: true; session: SessionCredentials } | { ok: false; fatal: boolean }> {
+): Promise<RefreshAttemptResult> {
   const force = Boolean(options.force);
   if (refreshInFlight) {
     if (!force || refreshInFlightForced) {
@@ -462,12 +465,26 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
             clearLocalSession(false);
             return { status: 'unauthenticated' };
           }
-          return {
-            status: 'authenticated',
-            session: buildDegradedSession(cachedUser),
-            degraded: true,
-            degradedReason: 'missing_session',
-          };
+          if (refreshed.transient) {
+            return {
+              status: 'authenticated',
+              session: buildDegradedSession(cachedUser),
+              degraded: true,
+              degradedReason: 'transient',
+            };
+          }
+          const health = await probeServerHealthDetailed(4500);
+          if (!health.ok) {
+            return {
+              status: 'authenticated',
+              session: buildDegradedSession(cachedUser),
+              degraded: true,
+              degradedReason: 'transient',
+            };
+          }
+          saveRememberedLogin(cachedUser.email, true, cachedUser.name);
+          setOfflineCachedUser(null);
+          return { status: 'needs_reauth', user: cachedUser, reason: refreshed.code || code };
         }
 
         if (attempt === 0 && res.status >= 500) {
@@ -530,13 +547,27 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
         clearLocalSession(false);
         return { status: 'unauthenticated' };
       }
+      if (refreshed.transient) {
+        return {
+          status: 'authenticated',
+          session: buildDegradedSession(cachedUser),
+          degraded: true,
+          degradedReason: 'transient',
+        };
+      }
 
-      return {
-        status: 'authenticated',
-        session: buildDegradedSession(cachedUser),
-        degraded: true,
-        degradedReason: 'missing_session',
-      };
+      const health = await probeServerHealthDetailed(4500);
+      if (!health.ok) {
+        return {
+          status: 'authenticated',
+          session: buildDegradedSession(cachedUser),
+          degraded: true,
+          degradedReason: 'transient',
+        };
+      }
+      saveRememberedLogin(cachedUser.email, true, cachedUser.name);
+      setOfflineCachedUser(null);
+      return { status: 'needs_reauth', user: cachedUser, reason: refreshed.code || data.code };
     } catch {
       if (attempt === 0) {
         await new Promise((r) => setTimeout(r, computeBackoffDelay(0, { baseMs: 500, maxMs: 1200 })));
@@ -563,6 +594,16 @@ export async function restoreSessionOnBoot(): Promise<BootRestoreResult> {
     };
   }
   return { status: 'network_error', reason: 'network_error' };
+}
+
+export async function checkSessionNeedsReauth(): Promise<boolean> {
+  if (currentToken) return false;
+  const refreshed = await refreshSessionSingleFlight({ force: true });
+  if (refreshed.ok) return false;
+  if (refreshed.fatal) return true;
+  if (refreshed.transient) return false;
+  const health = await probeServerHealthDetailed(4500);
+  return health.ok;
 }
 
 export async function apiFetch(

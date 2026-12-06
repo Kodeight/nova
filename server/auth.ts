@@ -241,7 +241,7 @@ export function setRefreshCookie(req: Request, res: Response, cookieValue: strin
     `Max-Age=${maxAgeSec}`,
     `Expires=${expires}`,
     'HttpOnly',
-    secure && crossSite ? 'SameSite=None' : 'SameSite=Lax',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (secure) {
     attrs.push('Secure');
@@ -261,7 +261,7 @@ export function clearRefreshCookie(req: Request, res: Response): void {
     'Max-Age=0',
     'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
     'HttpOnly',
-    secure && crossSite ? 'SameSite=None' : 'SameSite=Lax',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (secure) {
     attrs.push('Secure');
@@ -481,6 +481,7 @@ export function refreshSessionFromCookie(
           expiresAt: Date.now() + ROTATION_GRACE_MS,
         });
         setRefreshCookie(req, res, `${session.id}.${nextSecret}`);
+        lastSessionMongoSyncAt.set(session.id, Date.now());
         mutated = true;
       }
       const touched = touchSessionExpiry(session.id, REFRESH_TOKEN_TTL_MS);
@@ -509,6 +510,7 @@ export function refreshSessionFromCookie(
       expiresAt: Date.now() + ROTATION_GRACE_MS,
     });
     setRefreshCookie(req, res, `${session.id}.${nextSecret}`);
+    lastSessionMongoSyncAt.set(session.id, Date.now());
     mutated = true;
   } else {
     const prevTouch = session.lastUsedAt ?? 0;
@@ -552,6 +554,7 @@ export function refreshSessionFromBearer(req: Request, res: Response): RefreshRe
     expiresAt: Date.now() + ROTATION_GRACE_MS,
   });
   setRefreshCookie(req, res, `${rawSession.id}.${nextSecret}`);
+  lastSessionMongoSyncAt.set(rawSession.id, Date.now());
 
   const access = signAccessToken(user.id, rawSession.id);
   return {

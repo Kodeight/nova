@@ -71,6 +71,8 @@ export interface HealthProbeResult {
   ok: boolean;
   reason: ConnectionFailureReason | null;
   statusCode?: number;
+  databaseConnected?: boolean;
+  databaseDriver?: string;
 }
 
 export async function probeServerHealthDetailed(timeoutMs = 5000): Promise<HealthProbeResult> {
@@ -97,9 +99,33 @@ export async function probeServerHealthDetailed(timeoutMs = 5000): Promise<Healt
     if (!contentType.toLowerCase().includes('application/json')) {
       return { ok: false, reason: 'backend_unavailable', statusCode: res.status };
     }
-    const data = (await res.json()) as { status?: string; ok?: boolean } | null;
+    const data = (await res.json()) as {
+      status?: string;
+      ok?: boolean;
+      database?: { connected?: boolean; driver?: string };
+    } | null;
+    const dbDriver = data?.database?.driver;
+    const dbConnected =
+      typeof data?.database?.connected === 'boolean' ? data.database.connected : undefined;
+    const dbUnavailable = dbDriver === 'mongodb' && dbConnected === false;
+
     if (data && (data.status === 'ok' || data.ok === true)) {
-      return { ok: true, reason: null, statusCode: res.status };
+      if (dbUnavailable) {
+        return {
+          ok: false,
+          reason: 'backend_unavailable',
+          statusCode: res.status,
+          databaseConnected: false,
+          databaseDriver: dbDriver,
+        };
+      }
+      return {
+        ok: true,
+        reason: null,
+        statusCode: res.status,
+        databaseConnected: dbConnected,
+        databaseDriver: dbDriver,
+      };
     }
     return { ok: false, reason: 'backend_unavailable', statusCode: res.status };
   } catch {

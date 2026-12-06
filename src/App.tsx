@@ -30,6 +30,7 @@ import { VoiceModeOverlay } from './components/VoiceModeOverlay';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import {
   apiFetch,
+  checkSessionNeedsReauth,
   clearUserScopedStorage,
   ensureFreshAccessToken,
   getInMemoryAccessToken,
@@ -126,6 +127,8 @@ export default function App() {
   const [bootSessionResolved, setBootSessionResolved] = useState<boolean>(false);
   const [sessionDegraded, setSessionDegraded] = useState<boolean>(false);
   const [sessionDegradedReason, setSessionDegradedReason] = useState<'transient' | 'missing_session' | null>(null);
+  const [reauthEmail, setReauthEmail] = useState<string>('');
+  const [reauthNotice, setReauthNotice] = useState<string | null>(null);
   const [bootNetworkError, setBootNetworkError] = useState<boolean>(false);
   const [bootConn, setBootConn] = useState<ConnectionSnapshot>({
     status: 'connected',
@@ -312,7 +315,7 @@ export default function App() {
   }, [draftAttKey, pendingAttachments]);
 
   const resetWorkspaceState = useCallback(
-    (previousUserId?: string | null) => {
+    (previousUserId?: string | null, preserveCache = false) => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
       bgReconnRef.current?.stop();
@@ -336,9 +339,11 @@ export default function App() {
       setVoiceOpen(false);
       setMobileMenuOpen(false);
       setMobileAccountOpen(false);
-      clearUserScopedStorage(previousUserId);
-      if (typeof window !== 'undefined' && window.location.hash) {
-        window.history.replaceState(null, '', window.location.pathname);
+      if (!preserveCache) {
+        clearUserScopedStorage(previousUserId);
+        if (typeof window !== 'undefined' && window.location.hash) {
+          window.history.replaceState(null, '', window.location.pathname);
+        }
       }
     },
     [clearPendingUploadResources]
@@ -382,18 +387,21 @@ export default function App() {
     [resetWorkspaceState]
   );
 
-  const clearAuthState = useCallback(() => {
-    const prevUserId = activeUserIdRef.current;
-    activeUserIdRef.current = null;
-    bootSessionResolvedRef.current = true;
-    sessionDegradedRef.current = false;
-    sessionDegradedReasonRef.current = null;
-    setBootSessionResolved(true);
-    setSessionDegraded(false);
-    setSessionDegradedReason(null);
-    resetWorkspaceState(prevUserId);
-    setAuthUser(null);
-  }, [resetWorkspaceState]);
+  const clearAuthState = useCallback(
+    (options?: { preserveCache?: boolean }) => {
+      const prevUserId = activeUserIdRef.current;
+      activeUserIdRef.current = null;
+      bootSessionResolvedRef.current = true;
+      sessionDegradedRef.current = false;
+      sessionDegradedReasonRef.current = null;
+      setBootSessionResolved(true);
+      setSessionDegraded(false);
+      setSessionDegradedReason(null);
+      resetWorkspaceState(prevUserId, Boolean(options?.preserveCache));
+      setAuthUser(null);
+    },
+    [resetWorkspaceState]
+  );
 
   const attemptBootRestore = useCallback(async (): Promise<{
     ok: boolean;
@@ -415,6 +423,15 @@ export default function App() {
         sessionDegradedReasonRef.current = reason;
         setSessionDegraded(isDegraded);
         setSessionDegradedReason(reason);
+        if (!isDegraded) {
+          setReauthNotice(null);
+        }
+        return { ok: true };
+      }
+      if (result.status === 'needs_reauth') {
+        setReauthEmail(result.user.email);
+        setReauthNotice('Your session needs to be verified on this device. Please sign in to continue.');
+        clearAuthState({ preserveCache: true });
         return { ok: true };
       }
       if (result.status === 'unauthenticated') {
@@ -749,6 +766,12 @@ export default function App() {
 
         if (!getInMemoryAccessToken() || sessionDegradedRef.current) {
           const restored = await restoreSessionOnBoot();
+          if (restored.status === 'needs_reauth') {
+            setReauthEmail(restored.user.email);
+            setReauthNotice('Your session needs to be verified on this device. Please sign in to continue.');
+            clearAuthState({ preserveCache: true });
+            return true;
+          }
           if (restored.status === 'unauthenticated') {
             clearAuthState();
             return true;
@@ -1003,6 +1026,14 @@ export default function App() {
           } else if (refreshed.fatal) {
             clearAuthState();
             throw new Error('Session has been logged out. Please sign in again.');
+          } else if (!refreshed.transient && (await checkSessionNeedsReauth())) {
+            if (authUser?.email) {
+              setReauthEmail(authUser.email);
+            }
+            setReauthNotice('Your session needs to be verified on this device. Please sign in to continue.');
+            setOfflineCachedUser(null);
+            clearAuthState({ preserveCache: true });
+            return;
           } else {
             throw new Error('Connection temporarily unavailable. Please retry upload.');
           }
@@ -1190,6 +1221,25 @@ export default function App() {
           // Ignore non-JSON error body
         }
         if (res.status === 401) {
+          const needsReauth = await checkSessionNeedsReauth();
+          if (needsReauth) {
+            const targetUserId = activeUserIdRef.current;
+            const targetConvKey = payload.conversationId || activeConversationId || 'new';
+            if (targetUserId && payload.content?.trim()) {
+              try {
+                sessionStorage.setItem(`nova_draft_${targetUserId}_${targetConvKey}`, payload.content);
+              } catch {
+                // Ignore storage errors
+              }
+            }
+            if (authUser?.email) {
+              setReauthEmail(authUser.email);
+            }
+            setReauthNotice('Your session needs to be verified on this device. Please sign in to continue.');
+            setOfflineCachedUser(null);
+            clearAuthState({ preserveCache: true });
+            return;
+          }
           throw new Error('Could not verify your session right now. Please tap Retry.');
         }
         throw new Error(serverError || `Request failed (${res.status}).`);
@@ -1519,10 +1569,15 @@ export default function App() {
   if (!authUser) {
     return (
       <AuthView
+        initialEmail={reauthEmail}
+        sessionNotice={reauthNotice}
+        onClearNotice={() => setReauthNotice(null)}
         onAuthenticated={({ user, token, expiresAt }) => {
           bootSessionResolvedRef.current = true;
           sessionDegradedRef.current = false;
           sessionDegradedReasonRef.current = null;
+          setReauthNotice(null);
+          setReauthEmail('');
           setBootSessionResolved(true);
           setSessionDegraded(false);
           setSessionDegradedReason(null);

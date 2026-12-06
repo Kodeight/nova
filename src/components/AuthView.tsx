@@ -6,6 +6,9 @@ import { AmbientBackdrop } from './AmbientBackdrop';
 import { ErrorNotice } from './ErrorNotice';
 
 interface AuthViewProps {
+  initialEmail?: string;
+  sessionNotice?: string | null;
+  onClearNotice?: () => void;
   onAuthenticated: (payload: { user: AuthUser; token: string; expiresAt: number }) => void;
 }
 
@@ -13,16 +16,27 @@ interface PasswordCredentialConstructor {
   new (data: { id: string; password: string; name?: string }): Credential;
 }
 
-export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
+export const AuthView: React.FC<AuthViewProps> = ({
+  initialEmail,
+  sessionNotice,
+  onClearNotice,
+  onAuthenticated,
+}) => {
   const initialRemembered = getRememberedLogin();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState(initialRemembered.email);
+  const [email, setEmail] = useState(initialEmail || initialRemembered.email);
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(initialRemembered.rememberMe);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialEmail) {
+      setEmail((prev) => prev || initialEmail);
+    }
+  }, [initialEmail]);
 
   // Silent browser Credential Management lookup (never blocks or shows intrusive UI)
   useEffect(() => {
@@ -130,6 +144,17 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               : 'Sign up to keep your chats, files, and memory synced.'}
           </p>
         </div>
+
+        {sessionNotice && !error && (
+          <ErrorNotice
+            variant="compact"
+            tone="warning"
+            title="Verify session on this device"
+            message={sessionNotice}
+            onDismiss={onClearNotice}
+            isLight={false}
+          />
+        )}
 
         <div className="space-y-5">
           {/* Mode Switcher */}

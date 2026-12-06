@@ -3,13 +3,19 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
+  deleteMongoMany,
+  deleteMongoRecord,
   deleteMongoUserCascade,
+  ensureMongoCanonicalSigningSecret,
   fetchMongoSessionAndUser,
   fetchMongoUserByEmail,
   getMongoDb,
   loadStoreFromMongo,
   persistStoreToMongo,
+  updateMongoMany,
   upsertMongoAuthBundle,
+  upsertMongoRecord,
+  waitForMongoPersistQueue,
 } from './mongoAtlas.ts';
 
 function resolveWritableDataDir(): string {
@@ -258,7 +264,7 @@ function loadJsonDb(): NovaJsonSchema {
             ...s,
             id: s.id || crypto.randomUUID(),
             rememberMe: typeof s.rememberMe === 'boolean' ? s.rememberMe : true,
-            neverExpires: s.neverExpires !== false,
+            neverExpires: s.revokedAt ? false : true,
             retiredHashes: Array.isArray(s.retiredHashes) ? s.retiredHashes : [],
             revokedAt: s.revokedAt ?? null,
           }))
@@ -333,7 +339,7 @@ function normalizeSessionRecord(s: SessionRecord): SessionRecord {
     ...s,
     id: s.id || crypto.randomUUID(),
     rememberMe: typeof s.rememberMe === 'boolean' ? s.rememberMe : true,
-    neverExpires: s.neverExpires !== false,
+    neverExpires: s.revokedAt ? false : true,
     retiredHashes: Array.isArray(s.retiredHashes) ? s.retiredHashes : [],
     revokedAt: s.revokedAt ?? null,
   };
@@ -394,8 +400,8 @@ export async function ensureStoreReady(): Promise<{ ready: boolean; mongoConfigu
           store.settingsByUser = { ...store.settingsByUser, ...mongoData.settingsByUser };
         }
         if (!store.signingSecret || store.signingSecret.length < 32) {
-          store.signingSecret = crypto.randomBytes(32).toString('hex');
-          await upsertMongoAuthBundle({ signingSecret: store.signingSecret });
+          const generatedSecret = crypto.randomBytes(32).toString('hex');
+          store.signingSecret = await ensureMongoCanonicalSigningSecret(generatedSecret);
         }
         rebuildIndexes();
         persistJsonDb(store);
@@ -403,6 +409,7 @@ export async function ensureStoreReady(): Promise<{ ready: boolean; mongoConfigu
         if (!store.signingSecret || store.signingSecret.length < 32) {
           store.signingSecret = crypto.randomBytes(32).toString('hex');
         }
+        store.signingSecret = await ensureMongoCanonicalSigningSecret(store.signingSecret);
         rebuildIndexes();
         persistJsonDb(store);
         await persistStoreToMongo(store);
@@ -492,22 +499,29 @@ function upsertInMemorySession(session: SessionRecord): void {
   }
 }
 
-function saveStore(): void {
+function saveStoreLocalOnly(): void {
   rebuildIndexes();
   persistJsonDb(store);
-  if (isMongoConfigured() && mongoHydrated) {
-    lastMongoSyncPromise = persistStoreToMongo(store)
-      .then((ok) => {
-        if (!ok) mongoDirty = true;
-        else mongoDirty = false;
-        return ok;
-      })
-      .catch((err) => {
-        mongoDirty = true;
-        console.error('Background MongoDB persistence failed:', err);
-        return false;
-      });
-  } else if (isMongoConfigured()) {
+}
+
+function trackMongoWrite(promise: Promise<boolean>): void {
+  lastMongoSyncPromise = promise
+    .then((ok) => {
+      if (!ok) mongoDirty = true;
+      return ok;
+    })
+    .catch((err) => {
+      mongoDirty = true;
+      console.error('Background MongoDB persistence failed:', err);
+      return false;
+    });
+}
+
+function queueMongoOp(op: () => Promise<boolean>): void {
+  if (!isMongoConfigured()) return;
+  if (mongoHydrated) {
+    trackMongoWrite(op());
+  } else {
     mongoDirty = true;
   }
 }
@@ -516,6 +530,7 @@ export async function flushMongoPersistence(): Promise<boolean> {
   if (!isMongoConfigured()) return true;
   try {
     await lastMongoSyncPromise;
+    await waitForMongoPersistQueue();
     if (mongoDirty && mongoHydrated) {
       const ok = await persistStoreToMongo(store);
       mongoDirty = !ok;
@@ -601,7 +616,12 @@ export function getOrCreateSigningSecret(): string {
     return store.signingSecret;
   }
   store.signingSecret = crypto.randomBytes(32).toString('hex');
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(async () => {
+    store.signingSecret = await ensureMongoCanonicalSigningSecret(store.signingSecret!);
+    persistJsonDb(store);
+    return true;
+  });
   return store.signingSecret;
 }
 
@@ -662,7 +682,13 @@ export function createUser(input: {
     ...DEFAULT_SETTINGS,
     userName: user.name,
   };
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() =>
+    upsertMongoAuthBundle({
+      user,
+      settings: { userId: user.id, value: store.settingsByUser[user.id] },
+    })
+  );
   return user;
 }
 
@@ -678,7 +704,8 @@ export function recordUserLogin(userId: string, rememberMe?: boolean): UserRecor
     updatedAt: now,
   };
   store.users[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('users', { id: updated.id }, updated));
   return updated;
 }
 
@@ -689,7 +716,8 @@ export function updateUserName(userId: string, name: string): UserRecord | null 
   if (!clean) return null;
   const updated: UserRecord = { ...store.users[idx], name: clean, updatedAt: Date.now() };
   store.users[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('users', { id: updated.id }, updated));
   return updated;
 }
 
@@ -709,7 +737,8 @@ export function updateUserProfile(
     updatedAt: Date.now(),
   };
   store.users[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('users', { id: updated.id }, updated));
   return updated;
 }
 
@@ -743,10 +772,8 @@ export function deleteUserAccount(userId: string): boolean {
   store.memories = store.memories.filter((m) => m.userId !== userId);
   store.attachments = store.attachments.filter((a) => a.userId !== userId);
   delete store.settingsByUser[userId];
-  saveStore();
-  if (isMongoConfigured()) {
-    void deleteMongoUserCascade(userId);
-  }
+  saveStoreLocalOnly();
+  queueMongoOp(() => deleteMongoUserCascade(userId));
   return true;
 }
 
@@ -759,11 +786,10 @@ export function createSession(
 ): SessionRecord {
   const now = Date.now();
   // Prune ONLY sessions that were explicitly revoked > 7 days ago.
-  // Never prune active neverExpires sessions.
+  // Never prune active sessions.
   const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
   store.sessions = store.sessions.filter((s) => {
     if (s.revokedAt && now - s.revokedAt > sevenDaysMs) return false;
-    if (!s.neverExpires && s.expiresAt <= now) return false;
     return true;
   });
   const rec: SessionRecord = {
@@ -782,29 +808,22 @@ export function createSession(
     createdAt: now,
   };
   store.sessions.push(rec);
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('sessions', { id: rec.id }, rec));
   return rec;
 }
 
 export function findSessionById(sessionId: string): SessionRecord | null {
-  const now = Date.now();
   const session = sessionsByIdIdx.get(sessionId) ?? null;
   if (!session) return null;
   if (session.revokedAt) return null;
-  if (!session.neverExpires && session.expiresAt <= now) {
-    return null;
-  }
   return session;
 }
 
 export function findSessionByTokenHash(tokenHash: string): SessionRecord | null {
-  const now = Date.now();
   const session = store.sessions.find((s) => s.tokenHash === tokenHash);
   if (!session) return null;
   if (session.revokedAt) return null;
-  if (!session.neverExpires && session.expiresAt <= now) {
-    return null;
-  }
   return session;
 }
 
@@ -830,12 +849,14 @@ export function rotateSessionRefreshToken(
     previousTokenHash: session.tokenHash,
     tokenHash: newTokenHash,
     rotatedAt: now,
-    retiredHashes: retired.slice(-12),
+    neverExpires: true,
+    retiredHashes: retired.slice(-24),
     lastUsedAt: now,
     expiresAt: now + ttlMs,
   };
   store.sessions[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('sessions', { id: updated.id }, updated));
   return updated;
 }
 
@@ -855,28 +876,33 @@ export function touchSessionExpiry(sessionId: string, ttlMs: number): SessionRec
     expiresAt: now + ttlMs,
   };
   store.sessions[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('sessions', { id: updated.id }, updated));
   return updated;
 }
 
 export function revokeSessionById(sessionId: string): void {
   const idx = store.sessions.findIndex((s) => s.id === sessionId);
   if (idx === -1) return;
-  store.sessions[idx] = {
+  const updated: SessionRecord = {
     ...store.sessions[idx],
     revokedAt: Date.now(),
   };
-  saveStore();
+  store.sessions[idx] = updated;
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('sessions', { id: updated.id }, updated));
 }
 
 export function deleteSessionByTokenHash(tokenHash: string): void {
   const idx = store.sessions.findIndex((s) => s.tokenHash === tokenHash);
   if (idx === -1) return;
-  store.sessions[idx] = {
+  const updated: SessionRecord = {
     ...store.sessions[idx],
     revokedAt: Date.now(),
   };
-  saveStore();
+  store.sessions[idx] = updated;
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('sessions', { id: updated.id }, updated));
 }
 
 // Settings (per-user)
@@ -894,7 +920,8 @@ export function updateSettings(userId: string, patch: Partial<NovaSettings>): No
     }
   }
   store.settingsByUser[userId] = next;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('settings', { userId }, { userId, ...next }));
   return next;
 }
 
@@ -930,7 +957,8 @@ export function createProject(
     updatedAt: now,
   };
   store.projects.push(rec);
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('projects', { id: rec.id }, rec));
   return rec;
 }
 
@@ -961,7 +989,8 @@ export function updateProject(
     updatedAt: Date.now(),
   };
   store.projects[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('projects', { id: updated.id }, updated));
   return updated;
 }
 
@@ -975,7 +1004,13 @@ export function deleteProject(id: string, userId: string): boolean {
   for (const m of store.memories) {
     if (m.userId === userId && m.projectId === id) m.projectId = null;
   }
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(async () => {
+    const ok1 = await deleteMongoRecord('projects', { id, userId });
+    const ok2 = await updateMongoMany('conversations', { userId, projectId: id }, { projectId: null });
+    const ok3 = await updateMongoMany('memories', { userId, projectId: id }, { projectId: null });
+    return ok1 && ok2 && ok3;
+  });
   return true;
 }
 
@@ -1032,7 +1067,8 @@ export function createConversation(
     updatedAt: now,
   };
   store.conversations.push(rec);
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('conversations', { id: rec.id }, rec));
   return rec;
 }
 
@@ -1065,7 +1101,8 @@ export function updateConversation(
     updatedAt: Date.now(),
   };
   store.conversations[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('conversations', { id: updated.id }, updated));
   return updated;
 }
 
@@ -1076,14 +1113,24 @@ export function deleteConversation(id: string, userId: string): boolean {
   store.messages = store.messages.filter(
     (m) => !(m.conversationId === id && m.userId === userId)
   );
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(async () => {
+    const ok1 = await deleteMongoRecord('conversations', { id, userId });
+    const ok2 = await deleteMongoMany('messages', { conversationId: id, userId });
+    return ok1 && ok2;
+  });
   return true;
 }
 
 export function clearAllConversations(userId: string): void {
   store.conversations = store.conversations.filter((c) => c.userId !== userId);
   store.messages = store.messages.filter((m) => m.userId !== userId);
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(async () => {
+    const ok1 = await deleteMongoMany('conversations', { userId });
+    const ok2 = await deleteMongoMany('messages', { userId });
+    return ok1 && ok2;
+  });
 }
 
 // Messages (per-user)
@@ -1138,7 +1185,12 @@ export function createMessage(
   if (conv) {
     conv.updatedAt = now;
   }
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(async () => {
+    const ok1 = await upsertMongoRecord('messages', { id: rec.id }, rec);
+    const ok2 = conv ? await upsertMongoRecord('conversations', { id: conv.id }, conv) : true;
+    return ok1 && ok2;
+  });
   return rec;
 }
 
@@ -1151,7 +1203,10 @@ export function deleteMessagesFrom(
     (m) =>
       !(m.conversationId === conversationId && m.userId === userId && m.createdAt >= fromCreatedAt)
   );
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() =>
+    deleteMongoMany('messages', { conversationId, userId, createdAt: { $gte: fromCreatedAt } })
+  );
 }
 
 export function getMessage(id: string, userId: string): MessageRecord | null {
@@ -1192,7 +1247,8 @@ export function createMemory(
     updatedAt: now,
   };
   store.memories.push(rec);
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('memories', { id: rec.id }, rec));
   return rec;
 }
 
@@ -1218,7 +1274,8 @@ export function updateMemory(
     updatedAt: Date.now(),
   };
   store.memories[idx] = updated;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('memories', { id: updated.id }, updated));
   return updated;
 }
 
@@ -1226,7 +1283,8 @@ export function deleteMemory(id: string, userId: string): boolean {
   const before = store.memories.length;
   store.memories = store.memories.filter((m) => !(m.id === id && m.userId === userId));
   if (store.memories.length === before) return false;
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => deleteMongoRecord('memories', { id, userId }));
   return true;
 }
 
@@ -1238,7 +1296,8 @@ export function clearMemories(userId: string, projectId?: string | null): void {
   } else {
     store.memories = store.memories.filter((m) => m.userId !== userId);
   }
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => deleteMongoMany('memories', projectId ? { userId, projectId } : { userId }));
 }
 
 // Attachments (per-user, indexed by userId)
@@ -1272,7 +1331,8 @@ export function createAttachmentRecord(
     createdAt: Date.now(),
   };
   store.attachments.push(rec);
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => upsertMongoRecord('attachments', { id: rec.id }, rec));
   return rec;
 }
 
@@ -1301,7 +1361,8 @@ export function deleteAttachment(id: string, userId: string): boolean {
     }
   }
   store.attachments = store.attachments.filter((a) => !(a.id === id && a.userId === userId));
-  saveStore();
+  saveStoreLocalOnly();
+  queueMongoOp(() => deleteMongoRecord('attachments', { id, userId }));
   return true;
 }
 
@@ -1345,7 +1406,7 @@ export function recordProviderSuccess(providerId: string, latencyMs?: number): v
     totalRequests: (prev.totalRequests ?? 0) + 1,
     avgLatencyMs: nextAvg,
   };
-  saveStore();
+  saveStoreLocalOnly();
 }
 
 export function recordProviderFailure(
@@ -1375,7 +1436,7 @@ export function recordProviderFailure(
     totalRequests: (prev.totalRequests ?? 0) + 1,
     avgLatencyMs: prev.avgLatencyMs ?? null,
   };
-  saveStore();
+  saveStoreLocalOnly();
 }
 
 export function recordProviderProbe(
@@ -1405,5 +1466,5 @@ export function recordProviderProbe(
       lastError: errorMessage ? errorMessage.slice(0, 400) : prev.lastError,
     };
   }
-  saveStore();
+  saveStoreLocalOnly();
 }

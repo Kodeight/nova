@@ -47,6 +47,7 @@ import {
   getMessage,
   getProject,
   getSettings,
+  isMongoConfigured,
   listAttachments,
   listConversations,
   listMemories,
@@ -203,7 +204,7 @@ app.get('/api/auth/session', async (req, res) => {
     return;
   }
 
-  const bearer = verifyAccessTokenWithSession(extractBearerToken(req));
+  let bearer = verifyAccessTokenWithSession(extractBearerToken(req));
   if (bearer) {
     const touched = touchSessionExpiry(bearer.session.id, REFRESH_TOKEN_TTL_MS);
     if (touched && touched !== bearer.session) {
@@ -220,7 +221,39 @@ app.get('/api/auth/session', async (req, res) => {
   }
 
   // Restore session cleanly from persistent HttpOnly refresh cookie without destructive rotation race on startup
-  const restored = refreshSessionFromCookie(req, res, { rotate: false });
+  let restored = refreshSessionFromCookie(req, res, { rotate: false });
+  if (
+    !restored.ok &&
+    restored.code !== 'SESSION_REVOKED' &&
+    isMongoConfigured() &&
+    (restored.code !== 'NO_COOKIE' || Boolean(extractBearerToken(req)))
+  ) {
+    const forcedSync = await ensureRequestSessionSynced(req, { forceSync: true });
+    if (forcedSync === 'db_unavailable') {
+      res.status(503).json({
+        error: 'Database temporarily unavailable. Retrying shortly.',
+        code: 'DATABASE_UNAVAILABLE',
+      });
+      return;
+    }
+    bearer = verifyAccessTokenWithSession(extractBearerToken(req));
+    if (bearer) {
+      const touched = touchSessionExpiry(bearer.session.id, REFRESH_TOKEN_TTL_MS);
+      if (touched && touched !== bearer.session) {
+        void persistAuthBundleToMongo({ sessionId: bearer.session.id });
+      }
+      const nextAccess = signAccessToken(bearer.user.id, bearer.session.id);
+      res.json({
+        authenticated: true,
+        user: bearer.user,
+        token: nextAccess.token,
+        expiresAt: nextAccess.expiresAt,
+      });
+      return;
+    }
+    restored = refreshSessionFromCookie(req, res, { rotate: false });
+  }
+
   if (restored.ok) {
     if (restored.mutated) {
       await persistAuthBundleToMongo({ sessionId: restored.sessionId });

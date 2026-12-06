@@ -95,6 +95,43 @@ async function ensureIndexes(db: Db): Promise<void> {
   }
 }
 
+async function enqueueMongoWrite(task: () => Promise<boolean>): Promise<boolean> {
+  persistQueue = persistQueue.then(task, task);
+  return persistQueue;
+}
+
+export async function waitForMongoPersistQueue(): Promise<boolean> {
+  try {
+    return await persistQueue;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureMongoCanonicalSigningSecret(candidateSecret: string): Promise<string> {
+  const db = await getMongoDb();
+  if (!db) return candidateSecret;
+  try {
+    await db.collection('metadata').updateOne(
+      { key: 'app_meta' },
+      {
+        $set: { updatedAt: Date.now() },
+        $setOnInsert: { signingSecret: candidateSecret },
+      },
+      { upsert: true }
+    );
+    const metaDoc = await db.collection('metadata').findOne({ key: 'app_meta' });
+    if (typeof metaDoc?.signingSecret === 'string' && metaDoc.signingSecret.length >= 32) {
+      return metaDoc.signingSecret;
+    }
+    return candidateSecret;
+  } catch (err) {
+    console.error('Error reconciling canonical signingSecret in MongoDB:', err);
+    resetMongoConnection();
+    return candidateSecret;
+  }
+}
+
 export function persistStoreToMongo(storeData: {
   signingSecret?: string;
   users: any[];
@@ -171,8 +208,7 @@ export function persistStoreToMongo(storeData: {
     }
   };
 
-  persistQueue = persistQueue.then(run, run);
-  return persistQueue;
+  return enqueueMongoWrite(run);
 }
 
 export async function loadStoreFromMongo(): Promise<any | null> {
@@ -288,120 +324,184 @@ export async function fetchMongoUserByEmail(
   }
 }
 
-export async function upsertMongoAuthBundle(bundle: {
+export function upsertMongoAuthBundle(bundle: {
   signingSecret?: string;
   user?: any;
   session?: any;
   settings?: { userId: string; value: any };
 }): Promise<boolean> {
-  const db = await getMongoDb();
-  if (!db) return false;
+  const userSnapshot = bundle.user ? { ...bundle.user } : undefined;
+  const sessionSnapshot = bundle.session
+    ? {
+        ...bundle.session,
+        retiredHashes: Array.isArray(bundle.session.retiredHashes)
+          ? [...bundle.session.retiredHashes]
+          : [],
+      }
+    : undefined;
+  const settingsSnapshot = bundle.settings
+    ? { userId: bundle.settings.userId, value: { ...bundle.settings.value } }
+    : undefined;
+  const secretSnapshot = bundle.signingSecret;
 
-  try {
-    const tasks: Promise<unknown>[] = [];
-    if (bundle.signingSecret) {
-      tasks.push(
-        db.collection('metadata').updateOne(
-          { key: 'app_meta' },
-          {
-            $set: { updatedAt: Date.now() },
-            $setOnInsert: { signingSecret: bundle.signingSecret },
-          },
-          { upsert: true }
-        )
-      );
+  return enqueueMongoWrite(async () => {
+    const db = await getMongoDb();
+    if (!db) return false;
+
+    try {
+      const tasks: Promise<unknown>[] = [];
+      if (secretSnapshot) {
+        tasks.push(
+          db.collection('metadata').updateOne(
+            { key: 'app_meta' },
+            {
+              $set: { updatedAt: Date.now() },
+              $setOnInsert: { signingSecret: secretSnapshot },
+            },
+            { upsert: true }
+          )
+        );
+      }
+      if (userSnapshot) {
+        const { _id, ...cleanUser } = userSnapshot;
+        tasks.push(
+          db.collection('users').updateOne(
+            { id: cleanUser.id },
+            { $set: cleanUser },
+            { upsert: true }
+          )
+        );
+      }
+      if (sessionSnapshot) {
+        const { _id, ...cleanSession } = sessionSnapshot;
+        tasks.push(
+          db.collection('sessions').updateOne(
+            { id: cleanSession.id },
+            { $set: cleanSession },
+            { upsert: true }
+          )
+        );
+      }
+      if (settingsSnapshot) {
+        tasks.push(
+          db.collection('settings').updateOne(
+            { userId: settingsSnapshot.userId },
+            { $set: { userId: settingsSnapshot.userId, ...settingsSnapshot.value } },
+            { upsert: true }
+          )
+        );
+      }
+      await Promise.all(tasks);
+      return true;
+    } catch (err) {
+      console.error('Error upserting auth bundle to MongoDB:', err);
+      resetMongoConnection();
+      return false;
     }
-    if (bundle.user) {
-      const { _id, ...cleanUser } = bundle.user;
-      tasks.push(
-        db.collection('users').updateOne(
-          { id: cleanUser.id },
-          { $set: cleanUser },
-          { upsert: true }
-        )
-      );
-    }
-    if (bundle.session) {
-      const { _id, ...cleanSession } = bundle.session;
-      tasks.push(
-        db.collection('sessions').updateOne(
-          { id: cleanSession.id },
-          { $set: cleanSession },
-          { upsert: true }
-        )
-      );
-    }
-    if (bundle.settings) {
-      tasks.push(
-        db.collection('settings').updateOne(
-          { userId: bundle.settings.userId },
-          { $set: { userId: bundle.settings.userId, ...bundle.settings.value } },
-          { upsert: true }
-        )
-      );
-    }
-    await Promise.all(tasks);
-    return true;
-  } catch (err) {
-    console.error('Error upserting auth bundle to MongoDB:', err);
-    resetMongoConnection();
-    return false;
-  }
+  });
 }
 
-export async function deleteMongoUserCascade(userId: string): Promise<boolean> {
-  const db = await getMongoDb();
-  if (!db) return false;
+export function deleteMongoUserCascade(userId: string): Promise<boolean> {
+  return enqueueMongoWrite(async () => {
+    const db = await getMongoDb();
+    if (!db) return false;
 
-  try {
-    await Promise.all([
-      db.collection('users').deleteOne({ id: userId }),
-      db.collection('sessions').deleteMany({ userId }),
-      db.collection('projects').deleteMany({ userId }),
-      db.collection('conversations').deleteMany({ userId }),
-      db.collection('messages').deleteMany({ userId }),
-      db.collection('memories').deleteMany({ userId }),
-      db.collection('attachments').deleteMany({ userId }),
-      db.collection('settings').deleteOne({ userId }),
-    ]);
-    return true;
-  } catch (err) {
-    console.error('Error deleting user cascade from MongoDB:', err);
-    resetMongoConnection();
-    return false;
-  }
+    try {
+      await Promise.all([
+        db.collection('users').deleteOne({ id: userId }),
+        db.collection('sessions').deleteMany({ userId }),
+        db.collection('projects').deleteMany({ userId }),
+        db.collection('conversations').deleteMany({ userId }),
+        db.collection('messages').deleteMany({ userId }),
+        db.collection('memories').deleteMany({ userId }),
+        db.collection('attachments').deleteMany({ userId }),
+        db.collection('settings').deleteOne({ userId }),
+      ]);
+      return true;
+    } catch (err) {
+      console.error('Error deleting user cascade from MongoDB:', err);
+      resetMongoConnection();
+      return false;
+    }
+  });
 }
 
-export async function upsertMongoRecord(
+export function upsertMongoRecord(
   collectionName: string,
   query: Record<string, any>,
   doc: Record<string, any>
 ): Promise<boolean> {
-  const db = await getMongoDb();
-  if (!db) return false;
-  try {
-    const { _id, ...clean } = doc;
-    await db.collection(collectionName).updateOne(query, { $set: clean }, { upsert: true });
-    return true;
-  } catch (err) {
-    console.error(`Error upserting to MongoDB ${collectionName}:`, err);
-    resetMongoConnection();
-    return false;
-  }
+  const { _id, ...snapshot } = doc;
+  const querySnapshot = { ...query };
+  return enqueueMongoWrite(async () => {
+    const db = await getMongoDb();
+    if (!db) return false;
+    try {
+      await db.collection(collectionName).updateOne(querySnapshot, { $set: snapshot }, { upsert: true });
+      return true;
+    } catch (err) {
+      console.error(`Error upserting to MongoDB ${collectionName}:`, err);
+      resetMongoConnection();
+      return false;
+    }
+  });
 }
 
-export async function deleteMongoRecord(
+export function updateMongoMany(
+  collectionName: string,
+  query: Record<string, any>,
+  setFields: Record<string, any>
+): Promise<boolean> {
+  const querySnapshot = { ...query };
+  const setSnapshot = { ...setFields };
+  return enqueueMongoWrite(async () => {
+    const db = await getMongoDb();
+    if (!db) return false;
+    try {
+      await db.collection(collectionName).updateMany(querySnapshot, { $set: setSnapshot });
+      return true;
+    } catch (err) {
+      console.error(`Error updating MongoDB ${collectionName}:`, err);
+      resetMongoConnection();
+      return false;
+    }
+  });
+}
+
+export function deleteMongoRecord(
   collectionName: string,
   query: Record<string, any>
 ): Promise<boolean> {
-  const db = await getMongoDb();
-  if (!db) return false;
-  try {
-    await db.collection(collectionName).deleteOne(query);
-    return true;
-  } catch (err) {
-    console.error(`Error deleting from MongoDB ${collectionName}:`, err);
-    resetMongoConnection();
-    return false;
-  }
+  const querySnapshot = { ...query };
+  return enqueueMongoWrite(async () => {
+    const db = await getMongoDb();
+    if (!db) return false;
+    try {
+      await db.collection(collectionName).deleteOne(querySnapshot);
+      return true;
+    } catch (err) {
+      console.error(`Error deleting from MongoDB ${collectionName}:`, err);
+      resetMongoConnection();
+      return false;
+    }
+  });
+}
+
+export function deleteMongoMany(
+  collectionName: string,
+  query: Record<string, any>
+): Promise<boolean> {
+  const querySnapshot = { ...query };
+  return enqueueMongoWrite(async () => {
+    const db = await getMongoDb();
+    if (!db) return false;
+    try {
+      await db.collection(collectionName).deleteMany(querySnapshot);
+      return true;
+    } catch (err) {
+      console.error(`Error deleting many from MongoDB ${collectionName}:`, err);
+      resetMongoConnection();
+      return false;
+    }
+  });
 }
